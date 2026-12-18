@@ -124,6 +124,41 @@ The final job is about twice as fast as v1, and the daily work is 3.7 s of total
 
 Profiling the final job found that half of it went on fully sorting every user's songs to keep five. Selecting the top five instead sped up v1 by about a fifth and the final job by over a third, and stopped each report from holding on to a user's whole song list.
 
+## Extrapolating to Spotify's scale
+
+Everything above ran on one laptop. To ask what it would take for 788 million people, `internal/project` multiplies the costs measured here by Spotify's volumes. Each stage's measured cost per play, per listener-artist entry or per listener is a constant in the code, with a comment naming the README measurement it came from. Most stages scale linearly with the data, so the arithmetic is simple. Four do not, and the model says so: exact nearest-twin search grows with the square of the listeners, the factorisation has a cost per row as well as per pair, graph search grows with the log of the data, and the in-memory aggregator's memory grows with every play.
+
+```
+go run ./cmd/project -nodes 1000 -cores 16 -efficiency 0.5 -price 0.04
+```
+
+**What is Spotify's and what is a guess.** Spotify's: 788 million monthly users and the counter's 342 million opens by December 18 (both above). I found no published figure for *daily* users: Spotify reports monthly users, and 300 million-plus paying subscribers (306 million in the third quarter), which is a different count. So the model takes **streams a day** (plays of 30 seconds or more, which is what Spotify counts) as an input, and that is daily users times streams each. 4 billion a day is 300 million daily users at 13 streams each. The real export in this repository does 14.5 streams per calendar day, and 23.6 on the days it listens (about 50 minutes a day), so 4 billion looks low: at that rate 169 million daily users would be enough, and all 788 million monthly users listening like the export would be 11.4 billion a day, about the newsroom's record day (over 11 billion). The scenarios are 4, 8 (300 million daily users at 27) and 11 billion streams a day. The log also holds the skipped plays, 26% more events than streams in the real export. The other guesses: how many users are eligible (342 million to 80% of monthly users), 10 million artists, 41 distinct artists per eligible listener (the generated data's average; the real export has 705 for a heavy listener), and $0.04 a core-hour. The window is 319 days, January 1 to November 15.
+
+The central scenario: 8 billion streams a day, 2.55 trillion streams (3.45 trillion plays with the skips) in the window, and 470 million eligible listeners (60% of monthly users):
+
+| Stage                                   | Core-hours    | Moved in a pass | Held      |
+| --------------------------------------- | ------------- | --------------- | --------- |
+| decode the plays from JSON              | 1,230         | -               | -         |
+| aggregate every play per user (v1)      | 168           | 51 TB           | 156 TB    |
+| daily rollups plus final merge (v2)     | 235           | 51 TB           | 40 TB     |
+| top-fan ranking                         | 58            | 6.3 TB          | 6.3 TB    |
+| top genres (sort-merge-bucket join)     | 172           | 6.3 TB          | -         |
+| distinct counts, HyperLogLog            | 15            | -               | kilobytes |
+| listener vectors (implicit ALS)         | 608           | -               | 0.12 TB   |
+| nearest twin, graph index               | 468           | -               | 0.16 TB   |
+| nearest twin, **exact search**          | **5,170,000** | -               | -         |
+
+What it says. The figures in brackets are the 4 billion and 11 billion scenarios:
+
+- **The exact twin search cannot be done.** Comparing every adult with every other costs 5.2 million core-hours (2.7 to 9.3 million), 27 days on 16,000 cores, against 468 core-hours for a graph index: 11,000 times less. This is the strongest result here, and it is why Spotify needs an index or the artist-pair bucketing.
+- **Memory decides the design before CPU does.** The in-memory aggregator would have to hold 156 TB of events at once (78 to 214 TB), more than 2,000 machines of 64 GB with nothing else running. The daily rollups are 40 TB (20 to 55 TB) and can sit in a store like Bigtable, and after the cutoff only their merge is left. That is Spotify's 2019 design, and here is the reason for it.
+- **A counting pass moves 51 TB** (26 to 70 TB) if every counted play is partitioned by user once, and the top-fan and genre shuffles add 6 TB each. Spreading hot artists matters at this size, as the skew results show.
+- **An exact distinct count would hold 83 TB** (41 to 114 TB). The HyperLogLog sketches hold kilobytes and cost 15 core-hours.
+- **Reading the logs is the biggest cheap stage.** Decoding the JSON takes 1,230 core-hours, 7 times the whole aggregation, and would read 469 TB. A binary format would cost less per play. I measured the decoder so the other rates would not start from already-decoded data.
+- **The compute is cheap.** Leaving out the exact search, all stages together are about 3,000 core-hours (1,700 to 4,000), $0.25 per million eligible users at $0.04 a core-hour.
+
+That last number is a lower bound, and it should not be trusted as a cost. Every rate was measured on data already in memory on one machine. It leaves out reading and writing storage, serialisation, the network, replication, retries, stragglers and skew, which in a real pipeline usually cost far more than the arithmetic. Spotify also computes many more stories than these, and generates and checks the text of its reports. What the projection is good for is the ratios and the shapes: which stages are linear, which blow up, how much has to be held and moved, and why a design that works at 100 million plays on a laptop cannot simply be run bigger.
+
 ## Audio Twin, method A
 
 Spotify's [newsroom post](https://newsroom.spotify.com/2026-12-02/wrapped-audio-twin/) and [interview](https://spotifyselects.substack.com/p/how-spotify-wrapped-helped-listeners) say only this: look at "an artist that's core to your usual sound and one that's most distinct from your regular rotation", and match you with a listener in another country who shares that combination, 18 and over only. Neither says how either artist is chosen, what happens when nobody shares your pair, or whether matches are mutual. So `internal/twin` makes those choices explicit and compares them:
