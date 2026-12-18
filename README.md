@@ -124,6 +124,40 @@ The final job is about twice as fast as v1, and the daily work is 3.7 s of total
 
 Profiling the final job found that half of it went on fully sorting every user's songs to keep five. Selecting the top five instead sped up v1 by about a fifth and the final job by over a third, and stopped each report from holding on to a user's whole song list.
 
+## Counting distinct things
+
+"How many different people played this?" is a distinct count, and exact answers get expensive: every distinct key has to be remembered. Three ways (`internal/distinct`, `internal/hll`):
+
+- **exact, one set:** one map of everything seen.
+- **exact, sharded:** every key is sent to the worker that owns its hash, and each owner keeps a set. The sets never overlap, so the counts add up.
+- **HyperLogLog:** each worker hashes its keys into a small array of registers, keeping for each the longest run of leading zero bits seen. The count is estimated from those runs. Two sketches merge into exactly the sketch of both key sets together, by taking the larger of each register, so only the sketches travel.
+
+```
+go run ./cmd/bench -version distinct -workers 12 -users 1000000 -plays 100000000
+```
+
+Counting distinct listener-song pairs over 100M plays (42.6M distinct):
+
+| Method                    | Wall time | Peak heap | Moved      | Result            |
+| ------------------------- | --------- | --------- | ---------- | ----------------- |
+| exact, one set            | 9.5 s     | 2,293 MiB | none       | exact             |
+| exact, sharded, 12 workers | 1.8 s    | 3,233 MiB | 699 MiB    | exact             |
+| HyperLogLog p=14, 12 workers | 0.13 s | under 1 MiB | 0.17 MiB | +1.94%, 16 KiB per sketch |
+
+The sketch is 14 times faster than the sharded sets, moves 4,000 times fewer bytes, and its memory does not grow with the data. The price is an error of about 1 in 120 (the standard error for p=14 is 0.81%). This run's error was 2.4 standard errors, which happens; on nine other sketches over three datasets every error stayed within about one standard error, so it is chance, not bias.
+
+The error depends on the precision (the number of registers, `2^p`) and not on how many things are counted:
+
+| Distinct count | p=10 (3.25%, 1 KiB) | p=12 (1.62%, 4 KiB) | p=14 (0.81%, 16 KiB) | p=16 (0.41%, 64 KiB) |
+| -------------- | ------------------- | ------------------- | -------------------- | -------------------- |
+| 1,000          | +1.51%              | +2.91%              | +0.20%               | -0.14%               |
+| 10,000         | +1.11%              | +5.07%              | +0.96%               | +0.17%               |
+| 100,000        | +3.69%              | -1.43%              | -0.14%               | +0.71%               |
+| 1,000,000      | +6.58%              | -2.06%              | +0.13%               | -0.65%               |
+| 10,000,000     | -3.55%              | -3.40%              | +0.94%               | +0.99%               |
+
+The +5.07% for p=12 at 10,000 is the known weak spot: a count of about 2.5 times the register count is where the estimator switches from counting empty registers to the harmonic formula, and plain HyperLogLog is biased there. HyperLogLog++ corrects it with an empirical table; this version does not.
+
 ## Top genres: three joins
 
 Top genres means joining each listener's artists to an artist-to-genre catalogue (about two rows per artist) and summing minutes by genre. Three strategies, all returning identical results and counting the bytes that cross between workers (`internal/joins`):
