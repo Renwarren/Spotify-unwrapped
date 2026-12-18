@@ -64,67 +64,80 @@ func ComputeIDs(events iter.Seq[model.Event], rules Rules) ResultID {
 	return res
 }
 
-// BuildReport aggregates one user's counted plays. It reorders evs, and is the
-// unit of work that later versions spread across workers.
+// BuildReport aggregates one user's plays, which must already pass
+// Rules.CountsEvent. It reorders evs, and is the unit of work that parallel
+// versions spread across workers.
+//
+// Profiling showed sorting the events dominated the whole pipeline, so only
+// one sort touches every event; the rest work on much smaller data.
 func BuildReport(user uint32, evs []model.Event, rules Rules) (ReportID, bool) {
 	r := ReportID{User: user, FirstSong: evs[0]}
+	// A day's total goes straight into its slot because the window is short
+	// and fixed, which avoids sorting the events by time.
+	firstDay := rules.Start.Unix() / 86400
+	days := make([]int64, (rules.End.Unix()-1)/86400-firstDay+1)
 	// Taken before any sort so ties keep input order, as in v0.
 	for _, e := range evs {
 		r.Ms += int64(e.MsPlayed)
+		days[int64(e.Time)/86400-firstDay] += int64(e.MsPlayed)
 		if e.Time < r.FirstSong.Time {
 			r.FirstSong = e
 		}
 	}
 
-	slices.SortFunc(evs, func(a, b model.Event) int { return cmp.Compare(a.Artist, b.Artist) })
-	artists := groupRuns(evs, func(a, b model.Event) bool { return a.Artist == b.Artist }, false)
 	// A track belongs to one artist, so its ID alone identifies the song.
 	slices.SortFunc(evs, func(a, b model.Event) int { return cmp.Compare(a.Track, b.Track) })
-	songs := groupRuns(evs, func(a, b model.Event) bool { return a.Track == b.Track }, true)
+	songs := songTallies(evs)
+	artists := artistTallies(songs)
 	if len(songs) < rules.MinSongs || len(artists) < rules.MinArtists {
 		return ReportID{}, false
 	}
 	r.Songs, r.Artists = len(songs), len(artists)
 	r.TopSongs = topIDs(songs, rules.TopN)
 	r.TopArtists = topIDs(artists, rules.TopN)
-	r.BiggestDay, r.BiggestMs = biggestDay(evs)
+
+	var bestDay int64
+	for i, ms := range days {
+		// Days run in order, so a tie keeps the earlier one.
+		if ms > r.BiggestMs {
+			bestDay, r.BiggestMs = firstDay+int64(i), ms
+		}
+	}
+	r.BiggestDay = time.Unix(bestDay*86400, 0).UTC()
 	return r, true
 }
 
-// groupRuns counts runs of equal keys in a slice already sorted by that key.
-func groupRuns(evs []model.Event, same func(a, b model.Event) bool, withTrack bool) []RankedID {
+// songTallies counts runs of one track in events sorted by track.
+func songTallies(evs []model.Event) []RankedID {
 	var out []RankedID
 	for i := 0; i < len(evs); {
-		item := RankedID{Artist: evs[i].Artist}
-		if withTrack {
-			item.Track = evs[i].Track
-		}
+		song := RankedID{Artist: evs[i].Artist, Track: evs[i].Track}
 		j := i
-		for ; j < len(evs) && same(evs[i], evs[j]); j++ {
-			item.Ms += int64(evs[j].MsPlayed)
+		for ; j < len(evs) && evs[j].Track == song.Track; j++ {
+			song.Ms += int64(evs[j].MsPlayed)
 		}
-		item.Streams = j - i
-		out = append(out, item)
+		song.Streams = j - i
+		out = append(out, song)
 		i = j
 	}
 	return out
 }
 
-func biggestDay(evs []model.Event) (time.Time, int64) {
-	slices.SortFunc(evs, func(a, b model.Event) int { return cmp.Compare(a.Time, b.Time) })
-	var bestDay, best int64
-	for i := 0; i < len(evs); {
-		day := int64(evs[i].Time) / 86400
-		var ms int64
-		for ; i < len(evs) && int64(evs[i].Time)/86400 == day; i++ {
-			ms += int64(evs[i].MsPlayed)
+// artistTallies sums songs by artist. It sorts a copy, because songs are
+// still needed in track order for ranking.
+func artistTallies(songs []RankedID) []RankedID {
+	byArtist := slices.Clone(songs)
+	slices.SortFunc(byArtist, func(a, b RankedID) int { return cmp.Compare(a.Artist, b.Artist) })
+	var out []RankedID
+	for i := 0; i < len(byArtist); {
+		artist := RankedID{Artist: byArtist[i].Artist}
+		for ; i < len(byArtist) && byArtist[i].Artist == artist.Artist; i++ {
+			artist.Streams += byArtist[i].Streams
+			artist.Ms += byArtist[i].Ms
 		}
-		// Days arrive in order, so a tie keeps the earlier one.
-		if ms > best {
-			bestDay, best = day, ms
-		}
+		out = append(out, artist)
 	}
-	return time.Unix(bestDay*86400, 0).UTC(), best
+	return out
 }
 
 // topIDs breaks ties by ID because IDs are all the pipeline has. v0 breaks
