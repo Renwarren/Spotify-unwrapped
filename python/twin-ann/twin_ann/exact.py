@@ -9,13 +9,16 @@ import numpy as np
 from twin_ann.embeddings import ADULT, Embeddings, load
 
 
-def exact_twins(emb: Embeddings, queries: np.ndarray, block: int = 512) -> tuple[np.ndarray, np.ndarray]:
+def exact_twins(emb: Embeddings, queries: np.ndarray, block: int | None = None) -> tuple[np.ndarray, np.ndarray]:
     """For each query row, the most similar adult in another country.
 
     Returns (neighbour row, cosine similarity), or row -1 with similarity -inf
     when nobody qualifies.
     """
     adult = emb.age >= ADULT
+    if block is None:
+        # Keep the block of similarities near 200 MB, however many listeners there are.
+        block = max(1, min(512, 50_000_000 // len(emb.vectors)))
     neighbours = np.empty(len(queries), dtype=np.int64)
     similarity = np.empty(len(queries), dtype=np.float32)
     for lo in range(0, len(queries), block):
