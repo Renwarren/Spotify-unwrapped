@@ -93,6 +93,21 @@ Measured on the dev laptop (12 threads, 15.7 GB):
 
 Memory grows linearly at about 66 bytes per play, and at 100M plays the collector burns more CPU time (89 s across cores) than the run takes on the clock, so throughput halves. The next stages attack both: integer IDs instead of strings, and workers that each own their users.
 
+## v1: integer IDs
+
+Same single process and same answers, but names become integer IDs and each user's counted plays are kept as a flat slice of pointer-free events, aggregated at the end by sorting. A test holds v1 to v0's output on generated data. Run it with `go run ./cmd/bench -version v1`.
+
+| Plays | Version | Wall time | Plays/s | Peak heap | GC CPU |
+| ----- | ------- | --------- | ------- | --------- | ------ |
+| 10M   | v0      | 4.3 s     | 2.3M    | 692 MiB   | 0.57 s |
+| 10M   | v1      | 4.0 s     | 2.5M    | 404 MiB   | 0.11 s |
+| 50M   | v0      | 27 s      | 1.9M    | 3.1 GiB   | 6.6 s  |
+| 50M   | v1      | 20 s      | 2.5M    | 2.0 GiB   | 0.46 s |
+| 100M  | v0      | 81 s      | 1.2M    | 6.6 GiB   | 89 s   |
+| 100M  | v1      | 43 s      | 2.3M    | 4.1 GiB   | 1.5 s  |
+
+Memory drops by 40% and GC CPU by 60 times at 100M plays, and throughput no longer falls as the data grows. Wall time includes generating the plays, which is about a quarter of it, so v1's compute is faster than the table suggests. The next stage spreads the per-user work across cores.
+
 ## Checking against a real export
 
 Put your export's `StreamingHistory_music_*.json` files in `spotify_data/` (gitignored), and the numbers from your in-app Wrapped in `spotify_data/wrapped2026.json`:
