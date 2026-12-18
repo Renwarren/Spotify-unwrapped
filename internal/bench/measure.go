@@ -11,7 +11,7 @@ type Result struct {
 	Wall     time.Duration
 	PeakHeap uint64 // peak heap in use, minus what was already live at the start
 	GCs      int
-	GCCPU    time.Duration // CPU spent in the collector, across all cores
+	GCCPU    time.Duration // CPU spent in the collector, across all cores; the runtime adds it in as each cycle ends, so it undercounts runs of only a few collections
 }
 
 const sampleEvery = 20 * time.Millisecond
