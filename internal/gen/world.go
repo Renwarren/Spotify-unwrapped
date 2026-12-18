@@ -14,20 +14,38 @@ type country struct {
 }
 
 type group struct {
-	name string
-	home []string // countries where the group is most likely to be someone's main taste
+	name  string
+	home  []string // countries where the group is most likely to be someone's main taste
+	stars []string // the group's most popular artists, in rank order
+	niche []string // least popular artists, each with a few devoted superfans
+}
+
+// giantNames are the global mainstream artists, most popular first.
+var giantNames = []string{
+	"Taylor Swift", "Drake", "Beyoncé", "The Weeknd", "Bad Bunny",
+	"Ed Sheeran", "Rihanna", "Ariana Grande", "Billie Eilish", "Dua Lipa",
+	"Post Malone", "Kendrick Lamar", "Olivia Rodrigo", "Justin Bieber", "Eminem",
+	"Coldplay", "Bruno Mars", "SZA", "Travis Scott", "Harry Styles",
 }
 
 // Group 0 is the shared mainstream pool that every user draws from.
 var groups = []group{
 	{name: "global"},
-	{name: "cameroonian-urban", home: []string{"CM", "FR", "CA"}},
-	{name: "afrobeats", home: []string{"NG", "GH", "GB", "ZA"}},
-	{name: "j-pop", home: []string{"JP"}},
-	{name: "k-pop", home: []string{"KR", "ID"}},
-	{name: "art-pop", home: []string{"US", "GB", "CA", "AU", "SE", "DE"}},
-	{name: "latin", home: []string{"MX", "CO", "ES", "BR", "US"}},
-	{name: "bollywood", home: []string{"IN"}},
+	{name: "cameroonian-urban", home: []string{"CM", "FR", "CA"},
+		stars: []string{"Locko", "Mr Leo", "Tenor", "Daphné"},
+		niche: []string{"Tchakala VIP", "Nyangono du Sud"}},
+	{name: "afrobeats", home: []string{"NG", "GH", "GB", "ZA"},
+		stars: []string{"Burna Boy", "Wizkid", "Rema", "Tems"}},
+	{name: "j-pop", home: []string{"JP"},
+		stars: []string{"YOASOBI", "Kenshi Yonezu", "Ado"}},
+	{name: "k-pop", home: []string{"KR", "ID"},
+		stars: []string{"BTS", "BLACKPINK", "NewJeans"}},
+	{name: "art-pop", home: []string{"US", "GB", "CA", "AU", "SE", "DE"},
+		stars: []string{"Rina Sawayama", "Charli XCX", "FKA twigs"}},
+	{name: "latin", home: []string{"MX", "CO", "ES", "BR", "US"},
+		stars: []string{"Karol G", "Peso Pluma", "J Balvin"}},
+	{name: "bollywood", home: []string{"IN"},
+		stars: []string{"Arijit Singh", "Shreya Ghoshal", "A. R. Rahman"}},
 }
 
 var countries = []country{
@@ -70,6 +88,8 @@ type World struct {
 	pools       []pool
 	artistGroup []uint8
 	trackStart  []uint32 // trackStart[a] is the first track ID of artist a
+	names       map[uint32]string
+	niche       [][]uint32 // niche artist IDs by group
 }
 
 func newWorld(artists int) *World {
@@ -77,6 +97,8 @@ func newWorld(artists int) *World {
 		artists:     artists,
 		artistGroup: make([]uint8, artists),
 		trackStart:  make([]uint32, artists+1),
+		names:       make(map[uint32]string),
+		niche:       make([][]uint32, len(groups)),
 	}
 	giants := max(20, artists/100)
 	perGroup := (artists - giants) / (len(groups) - 1)
@@ -96,12 +118,30 @@ func newWorld(artists int) *World {
 		for a := first; a < first+n; a++ {
 			w.artistGroup[a] = uint8(g)
 		}
+		w.nameArtists(g, first, n)
 		first += n
 	}
 	for a := range artists {
 		w.trackStart[a+1] = w.trackStart[a] + uint32(trackCount(a))
 	}
 	return w
+}
+
+// nameArtists puts the stars at the head of a pool and the niche artists at
+// its tail, where plain popularity almost never reaches them.
+func (w *World) nameArtists(g, first, n int) {
+	stars := groups[g].stars
+	if g == 0 {
+		stars = giantNames
+	}
+	for i, name := range stars[:min(len(stars), n)] {
+		w.names[uint32(first+i)] = name
+	}
+	for i, name := range groups[g].niche {
+		id := uint32(first + n - 1 - i)
+		w.names[id] = name
+		w.niche[g] = append(w.niche[g], id)
+	}
 }
 
 func (w *World) pick(r *rand.Rand, group int) uint32 {
@@ -122,6 +162,9 @@ func (w *World) trackCount(artist uint32) int {
 func trackCount(artist int) int { return 3 + int(hash(uint64(artist))%18) }
 
 func (w *World) ArtistName(id uint32) string {
+	if name, ok := w.names[id]; ok {
+		return name
+	}
 	return fmt.Sprintf("%s artist %d", groups[w.artistGroup[id]].name, id)
 }
 
