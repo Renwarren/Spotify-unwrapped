@@ -124,6 +124,48 @@ The final job is about twice as fast as v1, and the daily work is 3.7 s of total
 
 Profiling the final job found that half of it went on fully sorting every user's songs to keep five. Selecting the top five instead sped up v1 by about a fifth and the final job by over a third, and stopped each report from holding on to a user's whole song list.
 
+## The opened-Wrapped counter
+
+The intro screen shows how many people have opened their Wrapped. Every open adds one, millions of screens read it, and the three readings above show its shape: a launch spike, then a long tail. Two parts, in `internal/counter` and `internal/launch`.
+
+### The counter
+
+Three designs for a counter that many cores add to and many screens read:
+
+- **atomic:** one shared value. Every add from every core hits the same cache line, so cores take turns.
+- **sharded:** 64 counters, each on its own cache line, and adds spread over them. Reading the total sums all 64.
+- **cached:** a snapshot of the sharded total, refreshed on a timer. Readers load one number.
+
+```
+go test -run '^$' -bench . ./internal/counter
+```
+
+On 12 threads (the time is wall time per add across all goroutines, so lower is higher throughput):
+
+| Design                          | Time per operation | Throughput   |
+| ------------------------------- | ------------------ | ------------ |
+| add, one shared atomic          | 27 ns              | 36M per s    |
+| add, 64 padded shards           | 0.8 ns             | 1.2G per s   |
+| read, sum of 64 shards, 8 writers running | 182 ns   | -            |
+| read, cached value              | 0.9 ns             | -            |
+
+Sharding makes adds 34 times faster and moves the cost to readers, which the cache then removes (210 times faster). The price is that a screen can be one refresh behind and never ahead. The jumps seen in the 7.5 second recording (+300 to +570 about once a second) fit a cached total.
+
+### The launch curve
+
+```
+go run ./cmd/launch
+```
+
+The model is a launch spike plus a slower tail, each decaying exponentially. It is fitted to the first two readings and to the speed seen in the recording (about 600 per second on December 3), then asked to predict the third reading, on December 18, which it never saw.
+
+- **Held-out reading:** predicted 369.6M, read 342.3M, so 8% too high.
+- **The launch hour does not matter much.** Nobody wrote down when Wrapped went live on December 2, so the fit was repeated for launches from midnight to noon: the held-out error stays between 7.8% and 9.1%. The tail is pinned by the two later readings, and the launch hour only changes the size of the early spike (15,000 to 23,000 opens per second at launch).
+- **The spike's length is an assumption**, set to a 2 hour decay. A longer spike launched late cannot be told apart from the tail, and the fit refuses it. A single power law was tried first and failed: it overshot the third reading by 31 to 42%.
+- **Why it overshoots.** The real tail falls faster than one exponential. One likely cause is the time of day: the 600 per second was seen at 9:35 PM, probably above the day's average, which would overstate the tail. A rate about 1.3 times the daily average would close the gap. The readings cannot confirm it.
+
+The simulation draws the opens second by second from the curve and feeds them through the sharded and cached counters. With a refresh exactly once a second, the screen jumps by 550 to 630 every second around the second reading; the recording showed jumps of 300 to 570, smaller and less even, so the real refresh is probably not a clean once a second.
+
 ## Counting distinct things
 
 "How many different people played this?" is a distinct count, and exact answers get expensive: every distinct key has to be remembered. Three ways (`internal/distinct`, `internal/hll`):
