@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"unwrapped/internal/bench"
 	"unwrapped/internal/gen"
@@ -25,7 +26,7 @@ type summary struct{ plays, counted, eligible, ineligible int }
 
 func main() {
 	var cfg gen.Config
-	version := flag.String("version", "v0", "v0 (strings), v1 (integer IDs), or a parallel design: shared, sharded, partitioned")
+	version := flag.String("version", "v0", "v0 (strings), v1 (integer IDs), v2 (daily rollups), or a parallel design: shared, sharded, partitioned")
 	workersFlag := flag.String("workers", "1", "comma-separated worker counts for the parallel designs, e.g. 1,2,4,8,12")
 	preload := flag.Bool("preload", true, "generate events before measuring, so v1 and the parallel designs are timed on aggregation alone")
 	cpuProfile := flag.String("cpuprofile", "", "write a CPU profile to this file")
@@ -53,11 +54,45 @@ func main() {
 	switch *version {
 	case "v0", "v1":
 		report(*version, cfg, 0, measure(serial(in, *version)), 0)
+	case "v2":
+		runRollups(in)
 	case "shared", "sharded", "partitioned":
 		sweep(in, cfg, *version, parseWorkers(*workersFlag))
 	default:
 		log.Fatalf("unknown version %q", *version)
 	}
+}
+
+// runRollups times the two phases of v2 apart: the daily jobs, which run all
+// year, and the final job, which is all that is left to do after the cutoff.
+func runRollups(in input) {
+	rules := stories.Wrapped2026()
+	events := in.d.Events()
+	if in.preloaded() {
+		events = slices.Values(in.events)
+	}
+
+	var r stories.Rollup
+	daily := bench.Measure(func() { r = stories.RollUp(events, rules.MinPlayMs) })
+	var streams int
+	for _, s := range r.Songs {
+		streams += int(s.Streams)
+	}
+	rawBytes := streams * int(unsafe.Sizeof(model.Event{}))
+	fmt.Printf("v2 daily jobs  wall=%s  peak heap=%d MiB  gc cpu=%s\n",
+		daily.Wall.Round(time.Millisecond), daily.PeakHeap>>20, daily.GCCPU.Round(time.Millisecond))
+	fmt.Printf("               %d plays became %d song-days in %d user-days: %d MiB instead of %d MiB (%.2fx smaller)\n",
+		streams, len(r.Songs), len(r.Days), r.Bytes()>>20, rawBytes>>20, float64(rawBytes)/float64(r.Bytes()))
+
+	var res stories.ResultID
+	final := bench.Measure(func() {
+		var err error
+		if res, err = stories.FromRollups(r, rules); err != nil {
+			log.Fatal(err)
+		}
+	})
+	fmt.Printf("v2 final job   wall=%s  peak heap=%d MiB  gc cpu=%s  eligible=%d\n",
+		final.Wall.Round(time.Millisecond), final.PeakHeap>>20, final.GCCPU.Round(time.Millisecond), len(res.Reports))
 }
 
 // input is the data a run reads: preloaded events, or the generator itself.
