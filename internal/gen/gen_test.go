@@ -345,3 +345,35 @@ func TestNicheArtistsHaveFewButDevotedListeners(t *testing.T) {
 		t.Errorf("%d listeners is not niche for %d users", listeners, len(d.users))
 	}
 }
+
+func TestGenreCatalogue(t *testing.T) {
+	d := mustNew(t, testCfg)
+	rows := d.GenreRows()
+	perArtist := map[uint32][]uint16{}
+	for _, r := range rows {
+		perArtist[r.Artist] = append(perArtist[r.Artist], r.Genre)
+	}
+	if len(perArtist) != d.World().artists {
+		t.Fatalf("%d artists have genres, want all %d", len(perArtist), d.World().artists)
+	}
+	for artist, genres := range perArtist {
+		if len(genres) < 1 || len(genres) > 3 {
+			t.Fatalf("artist %d has %d genres", artist, len(genres))
+		}
+		for i, g := range genres {
+			if slices.Contains(genres[:i], g) {
+				t.Fatalf("artist %d lists genre %q twice", artist, GenreName(g))
+			}
+		}
+	}
+
+	// Taste groups keep their own sound: a k-pop artist is not a bollywood one.
+	kpop := artistID(t, d.World(), "BTS")
+	names := make([]string, len(perArtist[kpop]))
+	for i, g := range perArtist[kpop] {
+		names[i] = GenreName(g)
+	}
+	if !slices.ContainsFunc(names, func(n string) bool { return n == "k-pop" || n == "k-hip hop" || n == "k-r&b" || n == "dance pop" || n == "idol" }) {
+		t.Errorf("BTS has genres %v, want k-pop ones", names)
+	}
+}
