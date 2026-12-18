@@ -36,3 +36,7 @@ go.work.sum
 # Local data: real exports and generated datasets
 spotify_data/
 data/
+
+# Python
+.venv/
+__pycache__/
