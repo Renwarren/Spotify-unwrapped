@@ -9,16 +9,34 @@ import (
 
 // CoreCentral is the artist, among those the listener played, whose vector is
 // closest to the listener's own: the one that best sums up their taste.
-func (m Model) CoreCentral() twin.Core {
+//
+// Only artists with at least minListeners listeners are considered, because the
+// factorisation fits an artist that one person plays to exactly that person,
+// which makes it look closest to them whatever their taste. With no floor, the
+// core is nearly always an artist nobody else shares, and nobody can be matched
+// on it. A listener with no artist above the floor gets the best of the rest.
+func (m Model) CoreCentral(minListeners int) twin.Core {
 	rows, cols := m.indexes()
 	return func(l twin.Listener) uint32 {
 		user := m.UserVector(rows[l.User])
-		best, bestSim := l.Artists[0].Artist, -2.0
-		for _, a := range l.Artists {
-			if sim := Cosine(user, m.ItemVector(cols[a.Artist])); sim > bestSim {
-				best, bestSim = a.Artist, sim
+		pick := func(floor int) (uint32, bool) {
+			var best uint32
+			bestSim, found := -2.0, false
+			for _, a := range l.Artists {
+				j := cols[a.Artist]
+				if int(m.byItem.start[j+1]-m.byItem.start[j]) < floor {
+					continue
+				}
+				if sim := Cosine(user, m.ItemVector(j)); sim > bestSim {
+					best, bestSim, found = a.Artist, sim, true
+				}
 			}
+			return best, found
 		}
+		if best, ok := pick(minListeners); ok {
+			return best
+		}
+		best, _ := pick(0)
 		return best
 	}
 }
