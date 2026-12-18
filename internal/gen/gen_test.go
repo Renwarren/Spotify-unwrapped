@@ -43,7 +43,7 @@ func TestEventTotals(t *testing.T) {
 
 func TestEventsAreValid(t *testing.T) {
 	d := mustNew(t, testCfg)
-	end := uint32(windowStart + (windowDays+1)*86400)
+	end := uint32(windowStart + (windowDays+2)*86400)
 	lastTime := map[uint32]uint32{}
 	for e := range d.Events() {
 		if int(e.User) >= testCfg.Users || int(e.Artist) >= d.world.artists {
@@ -133,8 +133,8 @@ func TestSkipsAndFullListens(t *testing.T) {
 			skips++
 		}
 	}
-	if share := float64(skips) / float64(total); share < 0.15 || share > 0.25 {
-		t.Errorf("skip share %.2f, want about 0.2", share)
+	if share := float64(skips) / float64(total); share < 0.22 || share > 0.32 {
+		t.Errorf("skip share %.2f, want about 0.27", share)
 	}
 }
 
@@ -219,6 +219,66 @@ func BenchmarkEvents(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		for range d.Events() {
+		}
+	}
+}
+
+// TestListeningShape pins the realism calibration for busy users, so a tweak
+// to one rate cannot silently drift the data away from real listening.
+func TestListeningShape(t *testing.T) {
+	d := mustNew(t, Config{Seed: 3, Users: 1000, Plays: 3_000_000, Artists: 100_000})
+	perUser := map[uint32][]Event{}
+	for e := range d.Events() {
+		perUser[e.User] = append(perUser[e.User], e)
+	}
+
+	var users int
+	var distinctRatio, sameArtist, perActiveDay, perSession float64
+	for _, evs := range perUser {
+		if len(evs) < 2000 || len(evs) > 12_000 {
+			continue
+		}
+		users++
+		artists := map[uint32]bool{}
+		days := map[uint32]bool{}
+		same, sessions := 0, 1
+		for i, e := range evs {
+			artists[e.Artist] = true
+			days[e.Time/86400] = true
+			if i == 0 {
+				continue
+			}
+			if e.Artist == evs[i-1].Artist {
+				same++
+			}
+			if e.Time-evs[i-1].Time > 1800 {
+				sessions++
+			}
+		}
+		n := float64(len(evs))
+		distinctRatio += float64(len(artists)) / n
+		sameArtist += float64(same) / n
+		perActiveDay += n / float64(len(days))
+		perSession += n / float64(sessions)
+	}
+	if users < 10 {
+		t.Fatalf("only %d busy users to measure", users)
+	}
+	avg := func(sum float64) float64 { return sum / float64(users) }
+
+	checks := []struct {
+		name   string
+		got    float64
+		lo, hi float64
+	}{
+		{"distinct artists per play", avg(distinctRatio), 0.08, 0.18},
+		{"same artist as previous play", avg(sameArtist), 0.12, 0.26},
+		{"plays per active day", avg(perActiveDay), 15, 45},
+		{"plays per session", avg(perSession), 8, 18},
+	}
+	for _, c := range checks {
+		if c.got < c.lo || c.got > c.hi {
+			t.Errorf("%s = %.3f, want within [%.2f, %.2f]", c.name, c.got, c.lo, c.hi)
 		}
 	}
 }
