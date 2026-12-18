@@ -40,3 +40,4 @@ data/
 # Python
 .venv/
 __pycache__/
+roadmap.md
