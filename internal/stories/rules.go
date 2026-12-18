@@ -11,12 +11,15 @@ type Rules struct {
 	TopN       int
 }
 
-// Wrapped2026 follows Spotify's published rules. End is the day after the
-// November 15 cutoff, so that whole day is still inside the window.
-func Wrapped2026() Rules {
+// Wrapped2026 follows Spotify's published rules in UTC.
+func Wrapped2026() Rules { return Wrapped2026In(time.UTC) }
+
+// Wrapped2026In places the window in a listener's own time zone. End is the
+// day after the November 15 cutoff, so that whole day is still inside it.
+func Wrapped2026In(loc *time.Location) Rules {
 	return Rules{
-		Start:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		End:        time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC),
+		Start:      time.Date(2026, 1, 1, 0, 0, 0, 0, loc),
+		End:        time.Date(2026, 11, 16, 0, 0, 0, 0, loc),
 		MinPlayMs:  30_000,
 		MinSongs:   30,
 		MinArtists: 5,
