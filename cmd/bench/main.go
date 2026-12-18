@@ -6,16 +6,30 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"os"
+	"runtime"
+	"runtime/pprof"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"unwrapped/internal/bench"
 	"unwrapped/internal/gen"
+	"unwrapped/internal/model"
+	"unwrapped/internal/pipeline"
 	"unwrapped/internal/stories"
 )
 
+type summary struct{ plays, counted, eligible, ineligible int }
+
 func main() {
 	var cfg gen.Config
-	version := flag.String("version", "v0", "pipeline version: v0 (strings) or v1 (integer IDs)")
+	version := flag.String("version", "v0", "v0 (strings), v1 (integer IDs), or a parallel design: shared, sharded, partitioned")
+	workersFlag := flag.String("workers", "1", "comma-separated worker counts for the parallel designs, e.g. 1,2,4,8,12")
+	preload := flag.Bool("preload", true, "generate events before measuring, so v1 and the parallel designs are timed on aggregation alone")
+	cpuProfile := flag.String("cpuprofile", "", "write a CPU profile to this file")
+	mutexProfile := flag.String("mutexprofile", "", "write a mutex contention profile to this file")
 	flag.Uint64Var(&cfg.Seed, "seed", 1, "random seed")
 	flag.IntVar(&cfg.Users, "users", 100_000, "number of users")
 	flag.IntVar(&cfg.Plays, "plays", 10_000_000, "approximate total plays")
@@ -26,35 +40,161 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	stop := startProfiles(*cpuProfile, *mutexProfile)
+	defer stop()
 
-	var run func() summary
+	// Generated once, outside the measured region, and shared by every run.
+	var events []model.Event
+	if *preload && *version != "v0" {
+		events = slices.Collect(d.Events())
+	}
+	in := input{d: d, events: events}
+
 	switch *version {
-	case "v0":
+	case "v0", "v1":
+		report(*version, cfg, 0, measure(serial(in, *version)), 0)
+	case "shared", "sharded", "partitioned":
+		sweep(in, cfg, *version, parseWorkers(*workersFlag))
+	default:
+		log.Fatalf("unknown version %q", *version)
+	}
+}
+
+// input is the data a run reads: preloaded events, or the generator itself.
+type input struct {
+	d      *gen.Dataset
+	events []model.Event
+}
+
+func (in input) preloaded() bool { return in.events != nil }
+
+// sources splits the input into n independent streams.
+func (in input) sources(n int) []pipeline.Source {
+	sources := make([]pipeline.Source, n)
+	for i := range sources {
+		if in.preloaded() {
+			lo, hi := len(in.events)*i/n, len(in.events)*(i+1)/n
+			sources[i] = slices.Values(in.events[lo:hi])
+		} else {
+			// One generator stripe per source, so reading scales with the workers too.
+			sources[i] = in.d.EventsStripe(i, n)
+		}
+	}
+	return sources
+}
+
+func serial(in input, version string) func() summary {
+	if version == "v0" {
 		// Built before measuring, so name tables are not charged to the pipeline.
-		plays := d.Plays()
-		run = func() summary {
+		plays := in.d.Plays()
+		return func() summary {
 			res, err := stories.Compute(plays, stories.Wrapped2026())
 			if err != nil {
 				log.Fatal(err)
 			}
 			return summary{res.Plays, res.Counted, len(res.Reports), res.Ineligible}
 		}
-	case "v1":
-		run = func() summary {
-			res := stories.ComputeIDs(d.Events(), stories.Wrapped2026())
-			return summary{res.Events, res.Counted, len(res.Reports), res.Ineligible}
-		}
-	default:
-		log.Fatalf("unknown version %q", *version)
 	}
-
-	var sum summary
-	m := bench.Measure(func() { sum = run() })
-
-	fmt.Printf("%s  users=%d plays=%d\n", *version, cfg.Users, sum.plays)
-	fmt.Printf("    wall=%s  plays/s=%.0f\n", m.Wall.Round(time.Millisecond), float64(sum.plays)/m.Wall.Seconds())
-	fmt.Printf("    peak heap=%d MiB  gcs=%d  gc cpu=%s\n", m.PeakHeap>>20, m.GCs, m.GCCPU.Round(time.Millisecond))
-	fmt.Printf("    eligible=%d  ineligible=%d  counted plays=%d\n", sum.eligible, sum.ineligible, sum.counted)
+	events := in.d.Events()
+	if in.preloaded() {
+		events = slices.Values(in.events)
+	}
+	return func() summary {
+		res := stories.ComputeIDs(events, stories.Wrapped2026())
+		return summary{res.Events, res.Counted, len(res.Reports), res.Ineligible}
+	}
 }
 
-type summary struct{ plays, counted, eligible, ineligible int }
+func parallel(in input, version string, workers int) func() summary {
+	designs := map[string]func([]pipeline.Source, stories.Rules, int) stories.ResultID{
+		"shared":      pipeline.SharedMap,
+		"sharded":     pipeline.ShardedMaps,
+		"partitioned": pipeline.PartitionByUser,
+	}
+	return func() summary {
+		res := designs[version](in.sources(workers), stories.Wrapped2026(), workers)
+		return summary{res.Events, res.Counted, len(res.Reports), res.Ineligible}
+	}
+}
+
+// sweep runs one design at each worker count and prints speedup against the first.
+func sweep(in input, cfg gen.Config, version string, workers []int) {
+	var base time.Duration
+	for _, w := range workers {
+		m := measure(parallel(in, version, w))
+		if base == 0 {
+			base = m.res.Wall
+		}
+		report(version, cfg, w, m, float64(base)/float64(m.res.Wall))
+	}
+}
+
+type measured struct {
+	res bench.Result
+	sum summary
+}
+
+func measure(run func() summary) measured {
+	var m measured
+	m.res = bench.Measure(func() { m.sum = run() })
+	return m
+}
+
+func report(version string, cfg gen.Config, workers int, m measured, speedup float64) {
+	label := version
+	if workers > 0 {
+		label = fmt.Sprintf("%s x%d", version, workers)
+	}
+	fmt.Printf("%-16s plays=%d  wall=%s  plays/s=%.1fM  peak heap=%d MiB  gc cpu=%s",
+		label, m.sum.plays, m.res.Wall.Round(time.Millisecond),
+		float64(m.sum.plays)/m.res.Wall.Seconds()/1e6, m.res.PeakHeap>>20, m.res.GCCPU.Round(time.Millisecond))
+	if speedup > 0 {
+		fmt.Printf("  speedup=%.2fx", speedup)
+	}
+	fmt.Printf("  eligible=%d\n", m.sum.eligible)
+}
+
+func parseWorkers(s string) []int {
+	var out []int
+	for _, part := range strings.Split(s, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil || n < 1 {
+			log.Fatalf("bad worker count %q", part)
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+// startProfiles returns a function that finishes and writes the profiles.
+func startProfiles(cpu, mutex string) func() {
+	var stops []func()
+	if cpu != "" {
+		f, err := os.Create(cpu)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := pprof.StartCPUProfile(f); err != nil {
+			log.Fatal(err)
+		}
+		stops = append(stops, func() { pprof.StopCPUProfile(); f.Close() })
+	}
+	if mutex != "" {
+		runtime.SetMutexProfileFraction(5)
+		stops = append(stops, func() {
+			f, err := os.Create(mutex)
+			if err != nil {
+				log.Fatal(err)
+			}
+			defer f.Close()
+			if err := pprof.Lookup("mutex").WriteTo(f, 0); err != nil {
+				log.Fatal(err)
+			}
+		})
+	}
+	return func() {
+		for _, stop := range stops {
+			stop()
+		}
+	}
+}
