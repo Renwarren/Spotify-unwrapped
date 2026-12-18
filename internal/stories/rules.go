@@ -35,8 +35,8 @@ func (r Rules) counts(at time.Time, ms int64) bool {
 	return ms >= r.MinPlayMs && !at.Before(r.Start) && at.Before(r.End)
 }
 
-// countsEvent is counts for integer events, whose time is whole unix seconds.
-func (r Rules) countsEvent(e model.Event) bool {
+// CountsEvent is counts for integer events, whose time is whole unix seconds.
+func (r Rules) CountsEvent(e model.Event) bool {
 	at := int64(e.Time)
 	return int64(e.MsPlayed) >= r.MinPlayMs && at >= r.Start.Unix() && at < r.End.Unix()
 }

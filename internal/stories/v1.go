@@ -46,7 +46,7 @@ func ComputeIDs(events iter.Seq[model.Event], rules Rules) ResultID {
 	var res ResultID
 	for e := range events {
 		res.Events++
-		if rules.countsEvent(e) {
+		if rules.CountsEvent(e) {
 			res.Counted++
 			byUser[e.User] = append(byUser[e.User], e)
 		}
