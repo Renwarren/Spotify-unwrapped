@@ -74,6 +74,25 @@ go run ./cmd/gen -users 10000 -plays 1000000 -out data/small
 
 Writes `users.jsonl`, `artists.jsonl` and `plays.bin` (20-byte records; `-format jsonl` for readable plays). The same `-seed` always gives the same data. On the dev laptop, 100M plays for 1M users takes about 20 seconds and 2.3 GB.
 
+## Baseline (v0)
+
+One process, everything in memory, string-keyed maps per user. It applies the Wrapped rules (plays of 30 seconds or more, January 1 to November 15, at least 30 songs and 5 artists) and builds each eligible user's minutes, distinct songs and artists, top 5 songs and artists, biggest listening day and first song.
+
+```
+go run ./cmd/bench -users 100000 -plays 10000000
+```
+
+Measured on the dev laptop (12 threads, 15.7 GB):
+
+| Plays | Users | Wall time | Plays/s | Peak heap | GC CPU |
+| ----- | ----- | --------- | ------- | --------- | ------ |
+| 1M    | 10k   | 0.5 s     | 2.1M    | 69 MiB    | 38 ms  |
+| 10M   | 100k  | 4.4 s     | 2.3M    | 694 MiB   | 0.6 s  |
+| 50M   | 500k  | 27 s      | 1.9M    | 3.1 GiB   | 6.6 s  |
+| 100M  | 1M    | 81 s      | 1.2M    | 6.6 GiB   | 89 s   |
+
+Memory grows linearly at about 66 bytes per play, and at 100M plays the collector burns more CPU time (89 s across cores) than the run takes on the clock, so throughput halves. The next stages attack both: integer IDs instead of strings, and workers that each own their users.
+
 ## References
 
 - Spotify Engineering, [Spotify Unwrapped: How we brought you a decade of data](https://engineering.atspotify.com/2020/2/spotify-unwrapped-how-we-brought-you-a-decade-of-data) (2020): Bigtable, one row per user, reusing yearly aggregates, ~25% lower cost at ~5x the data
