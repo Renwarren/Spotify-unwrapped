@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"unwrapped/internal/model"
+	"unwrapped/internal/par"
 	"unwrapped/internal/stories"
 )
 
@@ -57,7 +58,7 @@ func PartitionByUser(sources []Source, rules stories.Rules, workers int) stories
 				routes[i].send = func(batch []model.Event) { inboxes[i] <- batch }
 			}
 			c := scan(src, rules, func(e model.Event) {
-				routes[mix(e.User)%uint32(workers)].add(e)
+				routes[par.Mix(e.User)%uint32(workers)].add(e)
 			})
 			for i := range routes {
 				routes[i].flush()

@@ -124,6 +124,41 @@ The final job is about twice as fast as v1, and the daily work is 3.7 s of total
 
 Profiling the final job found that half of it went on fully sorting every user's songs to keep five. Selecting the top five instead sped up v1 by about a fifth and the final job by over a third, and stopped each report from holding on to a user's whole song list.
 
+## Top genres: three joins
+
+Top genres means joining each listener's artists to an artist-to-genre catalogue (about two rows per artist) and summing minutes by genre. Three strategies, all returning identical results and counting the bytes that cross between workers (`internal/joins`):
+
+- **broadcast hash:** every worker receives the whole catalogue and joins its own listeners. No shuffle of listeners, but one full copy and one hash table per worker.
+- **shuffle hash:** both sides are sent to the worker that owns the artist, then hash-joined. Each side moves once, no worker holds more than its share.
+- **sort-merge-bucket (SMB):** both sides were stored bucketed by artist and sorted, so the join is a merge scan per bucket: no shuffle, no hash table, no sort. The layout is the shuffle and sort the other joins do on every run, paid once when the data is written. The top-fan ranking needs listeners bucketed by artist anyway.
+
+The two artist-keyed joins end with a second, smaller shuffle: their output is spread by artist, so partial sums travel to the worker that owns each user.
+
+```
+go run ./cmd/bench -version joins -workers 12 -plays 20000000
+```
+
+20M plays at 12 workers (2.3M listener-artist entries, 2.0M catalogue rows):
+
+| Join                        | Wall time | Moved    | Peak heap |
+| --------------------------- | --------- | -------- | --------- |
+| broadcast hash              | 587 ms    | 183 MiB  | 1,662 MiB |
+| shuffle hash                | 293 ms    | 85 MiB   | 703 MiB   |
+| SMB, laying out the data    | 56 ms     | 46 MiB   | 170 MiB   |
+| SMB, the join               | 244 ms    | 39 MiB   | 280 MiB   |
+
+SMB's join is 17% faster than the shuffle join, moves less than half the bytes, and needs 2.5 times less memory, because it builds nothing. Its laying-out step plus the join moves exactly what the shuffle join does, which a test checks: the work is the same, moved to write time.
+
+Broadcast looks worse the more workers there are, because every worker takes its own copy. On a smaller run (5M plays, catalogue 500k rows):
+
+| Workers | Broadcast moved | Broadcast peak heap | Shuffle hash moved | SMB join moved |
+| ------- | --------------- | ------------------- | ------------------ | -------------- |
+| 4       | 15 MiB          | 138 MiB             | 15 MiB             | 5 MiB          |
+| 12      | 46 MiB          | 408 MiB             | 21 MiB             | 10 MiB         |
+| 64      | 244 MiB         | 1,736 MiB           | 26 MiB             | 14 MiB         |
+
+Broadcast traffic and memory grow with the worker count, while the shuffle's traffic is bounded by the data. Broadcast earns its place when the catalogue is small and every worker already has room for it. Here the catalogue is only 16 MB, but each worker's hash table over it still costs far more than that. All three joins run in one process, where a shuffle is a memory copy, so wall times understate what the bytes would cost over a network.
+
 ## Top fans
 
 "Top 0.05% of this artist's listeners" and "fan number 1,234" need a second shuffle: every user's total per artist moves to wherever that artist's listeners are ranked. A fan stands ahead of another if they played the artist longer, and on a tie the lower user ID wins, so every design gives identical answers. Listeners are eligible users only. Three placements, one ranking routine (`internal/fans`):

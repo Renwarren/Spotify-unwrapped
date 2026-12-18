@@ -18,6 +18,7 @@ import (
 	"unwrapped/internal/bench"
 	"unwrapped/internal/fans"
 	"unwrapped/internal/gen"
+	"unwrapped/internal/joins"
 	"unwrapped/internal/model"
 	"unwrapped/internal/pipeline"
 	"unwrapped/internal/stories"
@@ -27,7 +28,7 @@ type summary struct{ plays, counted, eligible, ineligible int }
 
 func main() {
 	var cfg gen.Config
-	version := flag.String("version", "v0", "v0 (strings), v1 (integer IDs), v2 (daily rollups), fans (top-fan ranking), or a parallel design: shared, sharded, partitioned")
+	version := flag.String("version", "v0", "v0 (strings), v1 (integer IDs), v2 (daily rollups), fans (top-fan ranking), joins (top genres), or a parallel design: shared, sharded, partitioned")
 	workersFlag := flag.String("workers", "1", "comma-separated worker counts for the parallel designs, e.g. 1,2,4,8,12")
 	preload := flag.Bool("preload", true, "generate events before measuring, so v1 and the parallel designs are timed on aggregation alone")
 	cpuProfile := flag.String("cpuprofile", "", "write a CPU profile to this file")
@@ -59,11 +60,43 @@ func main() {
 		runRollups(in)
 	case "fans":
 		runFans(in, parseWorkers(*workersFlag))
+	case "joins":
+		runJoins(in, parseWorkers(*workersFlag))
 	case "shared", "sharded", "partitioned":
 		sweep(in, cfg, *version, parseWorkers(*workersFlag))
 	default:
 		log.Fatalf("unknown version %q", *version)
 	}
+}
+
+// runJoins times the three ways to join listeners' artists to the genre
+// catalogue. SMB is shown in two parts: laying the data out once, and the join.
+func runJoins(in input, workers []int) {
+	events := in.events
+	if !in.preloaded() {
+		events = slices.Collect(in.d.Events())
+	}
+	_, entries := stories.ComputeIDsWithArtists(slices.Values(events), stories.Wrapped2026())
+	catalog := in.d.GenreRows()
+	const topN = 5
+	fmt.Printf("%d listener-artist entries, %d catalogue rows\n", len(entries), len(catalog))
+
+	var res joins.Result
+	var st joins.Stats
+	line := func(name string, w int, m bench.Result) {
+		fmt.Printf("%-24s x%-3d wall=%-7s moved=%6.1f MiB  peak heap=%d MiB\n",
+			name, w, m.Wall.Round(time.Millisecond), float64(st.BytesMoved)/(1<<20), m.PeakHeap>>20)
+	}
+	for _, w := range workers {
+		byUser := joins.PartitionByUser(entries, w)
+		line("broadcast hash", w, bench.Measure(func() { res, st = joins.Broadcast(byUser, catalog, topN) }))
+		line("shuffle hash", w, bench.Measure(func() { res, st = joins.ShuffleHash(byUser, catalog, topN) }))
+
+		var buckets joins.Buckets
+		line("sort-merge-bucket, prepare", w, bench.Measure(func() { buckets, st = joins.PrepareSMB(byUser, catalog) }))
+		line("sort-merge-bucket, join", w, bench.Measure(func() { res, st = joins.SortMergeBucket(buckets, topN) }))
+	}
+	fmt.Printf("top genres computed for %d users\n", len(res))
 }
 
 var fanDesigns = []struct {
