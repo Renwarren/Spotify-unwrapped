@@ -142,9 +142,3 @@ func buildReports(users []userEvents, rules stories.Rules, workers int) (map[uin
 func result(c counts, reports map[uint32]stories.ReportID, ineligible int) stories.ResultID {
 	return stories.ResultID{Reports: reports, Ineligible: ineligible, Events: c.events, Counted: c.counted}
 }
-
-// mix scrambles a user ID before it picks a shard or an owner. Real IDs are not
-// sequential, and sequential ones would otherwise map to neighbours in lockstep,
-// which for striped sources would also keep every event on its producer's own
-// owner and hide the shuffle.
-func mix(user uint32) uint32 { return (user * 0x9e3779b1) >> 8 }

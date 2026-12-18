@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"unwrapped/internal/model"
+	"unwrapped/internal/par"
 	"unwrapped/internal/stories"
 )
 
@@ -53,4 +54,4 @@ func ShardedMaps(sources []Source, rules stories.Rules, workers int) stories.Res
 	return result(c, reports, ineligible)
 }
 
-func shardOf(user uint32) uint32 { return mix(user) % shardCount }
+func shardOf(user uint32) uint32 { return par.Mix(user) % shardCount }

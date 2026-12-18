@@ -10,8 +10,7 @@ import (
 	"cmp"
 	"slices"
 	"sort"
-	"sync"
-
+	"unwrapped/internal/par"
 	"unwrapped/internal/stories"
 )
 
@@ -36,7 +35,7 @@ type Span func(artist uint32) (start, count int)
 // ByArtist gives every artist to one worker. Lookups touch one worker, but a
 // popular artist lands entirely on one worker, which is the skew.
 func ByArtist(workers int) Span {
-	return func(artist uint32) (int, int) { return int(mix(artist) % uint32(workers)), 1 }
+	return func(artist uint32) (int, int) { return int(par.Mix(artist) % uint32(workers)), 1 }
 }
 
 // SplitAll spreads every artist over every worker, so load is even whatever the
@@ -81,7 +80,7 @@ func Loads(entries []Entry, workers int, span Span) []int {
 // each worker's share, and sums what each worker holding the artist reports.
 func Rank(entries, queries []Entry, workers int, span Span) []Standing {
 	held := shuffle(entries, workers, span)
-	each(workers, func(w int) { slices.SortFunc(held[w], order) })
+	par.Each(workers, func(w int) { slices.SortFunc(held[w], order) })
 
 	routed := make([][]int, workers)
 	for qi, q := range queries {
@@ -93,7 +92,7 @@ func Rank(entries, queries []Entry, workers int, span Span) []Standing {
 	}
 	type partial struct{ ahead, size int }
 	partials := make([][]partial, workers)
-	each(workers, func(w int) {
+	par.Each(workers, func(w int) {
 		partials[w] = make([]partial, len(routed[w]))
 		for k, qi := range routed[w] {
 			partials[w][k].ahead, partials[w][k].size = lookup(held[w], queries[qi])
@@ -136,7 +135,7 @@ func lookup(sorted []Entry, q Entry) (aheadOfQ, size int) {
 // listener's artists onto one worker.
 func place(e Entry, workers int, span Span) int {
 	start, count := span(e.Artist)
-	return (start + int(mix(e.User+e.Artist*0x85ebca6b)%uint32(count))) % workers
+	return (start + int(par.Mix(e.User+e.Artist*0x85ebca6b)%uint32(count))) % workers
 }
 
 // shuffle moves each entry to its worker. Every worker partitions its own chunk
@@ -144,7 +143,7 @@ func place(e Entry, workers int, span Span) int {
 // no two goroutines write to the same slice.
 func shuffle(entries []Entry, workers int, span Span) [][]Entry {
 	buckets := make([][][]Entry, workers) // buckets[chunk][destination]
-	each(workers, func(c int) {
+	par.Each(workers, func(c int) {
 		local := make([][]Entry, workers)
 		for _, e := range entries[len(entries)*c/workers : len(entries)*(c+1)/workers] {
 			dest := place(e, workers, span)
@@ -153,7 +152,7 @@ func shuffle(entries []Entry, workers int, span Span) [][]Entry {
 		buckets[c] = local
 	})
 	held := make([][]Entry, workers)
-	each(workers, func(dest int) {
+	par.Each(workers, func(dest int) {
 		size := 0
 		for c := range buckets {
 			size += len(buckets[c][dest])
@@ -165,21 +164,6 @@ func shuffle(entries []Entry, workers int, span Span) [][]Entry {
 	})
 	return held
 }
-
-func each(n int, fn func(i int)) {
-	var wg sync.WaitGroup
-	for i := range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			fn(i)
-		}()
-	}
-	wg.Wait()
-}
-
-// mix scrambles IDs so that sequential ones do not land on neighbouring workers.
-func mix(id uint32) uint32 { return (id * 0x9e3779b1) >> 8 }
 
 // QueriesFrom asks for the standing of every top artist of every eligible user,
 // in a fixed order.
