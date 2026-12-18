@@ -7,7 +7,7 @@ import (
 )
 
 var spotify = Scenario{
-	Name: "test", PlaysPerDay: 4e9, WindowDays: 319, EligibleUsers: 470e6,
+	Name: "test", StreamsPerDay: 4e9, WindowDays: 319, EligibleUsers: 470e6,
 	AdultShare: 0.84, Artists: 10e6, ArtistsPerUser: 41,
 }
 
@@ -33,7 +33,7 @@ func TestEveryStageHasASaneCost(t *testing.T) {
 // The stages that only touch each play once should cost twice as much for twice the plays.
 func TestLinearStagesDoubleWithThePlays(t *testing.T) {
 	double := spotify
-	double.PlaysPerDay *= 2
+	double.StreamsPerDay *= 2
 	base, big := Project(spotify, Measured()), Project(double, Measured())
 	for _, name := range []string{"decode", "aggregate", "daily rollups", "top-fan", "top genres", "distinct"} {
 		got := stage(t, big, name).CoreHours / stage(t, base, name).CoreHours
@@ -105,5 +105,16 @@ func TestDecodingCostsSeveralTimesTheAggregation(t *testing.T) {
 	}
 	if !strings.Contains(decode.Note, "TB") {
 		t.Errorf("note %q should say how much JSON is read", decode.Note)
+	}
+}
+
+func TestPlaysIncludeTheSkipsThatStreamsLeaveOut(t *testing.T) {
+	r := Measured()
+	streams, plays := spotify.Streams(), spotify.Plays(r)
+	if want := streams / 0.74; math.Abs(plays-want) > 1 {
+		t.Errorf("plays = %v, want streams over the stream share (%v)", plays, want)
+	}
+	if plays <= streams {
+		t.Error("play events include the skips, so there must be more of them than streams")
 	}
 }

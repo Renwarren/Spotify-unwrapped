@@ -18,12 +18,15 @@ func main() {
 	flag.Parse()
 	cluster := project.Cluster{Nodes: *nodes, CoresPerNode: *cores, Efficiency: *efficiency}
 
-	// Spotify's published volumes are the monthly users in the README and the
-	// counter's 342 million opens; daily plays and eligibility are estimates.
+	// Monthly users and the counter's 342 million opens are Spotify's. Streams a
+	// day and eligibility are estimates: nothing found gives daily users, so the
+	// scenarios are daily users times streams each, and 4 billion streams a day
+	// is 13 each for 300 million people, half of what the real export in this
+	// repository does on a day it listens.
 	scenarios := []project.Scenario{
-		{Name: "floor: 4B plays a day, 342M eligible (the people who had opened by Dec 18)", PlaysPerDay: 4e9, WindowDays: 319, EligibleUsers: 342e6},
-		{Name: "central: 4B plays a day, 470M eligible (60% of monthly users)", PlaysPerDay: 4e9, WindowDays: 319, EligibleUsers: 470e6},
-		{Name: "heavy: 11B plays a day (the record day, sustained), 630M eligible (80%)", PlaysPerDay: 11e9, WindowDays: 319, EligibleUsers: 630e6},
+		{Name: "floor: 4B streams a day (300M daily users x 13), 342M eligible (the people who had opened by Dec 18)", StreamsPerDay: 4e9, WindowDays: 319, EligibleUsers: 342e6},
+		{Name: "central: 8B streams a day (300M daily users x 27), 470M eligible (60% of monthly users)", StreamsPerDay: 8e9, WindowDays: 319, EligibleUsers: 470e6},
+		{Name: "heavy: 11B streams a day (the record day, sustained), 630M eligible (80%)", StreamsPerDay: 11e9, WindowDays: 319, EligibleUsers: 630e6},
 	}
 	for i := range scenarios {
 		s := &scenarios[i]
@@ -33,7 +36,7 @@ func main() {
 	rates := project.Measured()
 	fmt.Printf("cluster: %d machines x %d cores at %.0f%% efficiency; compute at $%.2f per core-hour\n", *nodes, *cores, *efficiency*100, *price)
 	for _, s := range scenarios {
-		fmt.Printf("\n%s\n%.2e plays in the window\n", s.Name, s.Plays())
+		fmt.Printf("\n%s\n%.2e streams, %.2e plays with the skips, in the window\n", s.Name, s.Streams(), s.Plays(rates))
 		fmt.Printf("%-44s %12s %10s %10s %9s %9s\n", "stage", "core-hours", "$/M users", "moved TB", "held TB", "wall*")
 		var total float64
 		for _, st := range project.Project(s, rates) {

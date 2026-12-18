@@ -30,8 +30,10 @@ type Rates struct {
 	AggregateMemoryBytesPerPlay float64
 	// A counted play is five 4-byte fields.
 	EventBytes float64
-	// Share of plays that count (30 seconds, inside the window) in the generated data.
-	CountedShare float64
+	// Share of play events that last 30 seconds and so count as streams: 74% in
+	// the real export (4,627 of 6,249 plays in the window), 73% in the generated
+	// data. The window is applied separately, by the scenario's WindowDays.
+	StreamShare float64
 
 	// Daily rollups: 3.7 s of daily jobs and 1.2 s final job for 20M plays.
 	RollupDailyCoreSecPerBillionPlays float64
@@ -77,7 +79,7 @@ func Measured() Rates {
 		AggregateCoreSecPerBillionPlays: 3.5 / 20e6 * 1e9,
 		AggregateMemoryBytesPerPlay:     4.2 * (1 << 30) / 100e6,
 		EventBytes:                      20,
-		CountedShare:                    0.65,
+		StreamShare:                     0.74,
 
 		RollupDailyCoreSecPerBillionPlays: 3.7 / 20e6 * 1e9,
 		RollupFinalCoreSecPerBillionPlays: 1.2 / 20e6 * 1e9,
@@ -108,7 +110,7 @@ func Measured() Rates {
 // Scenario is Spotify's volumes. Everything here is an input to argue with.
 type Scenario struct {
 	Name           string
-	PlaysPerDay    float64
+	StreamsPerDay  float64 // plays of 30 seconds or more, which is what Spotify counts
 	WindowDays     float64 // January 1 to November 15
 	EligibleUsers  float64
 	AdultShare     float64 // of eligible users, those 18 or over
@@ -116,8 +118,12 @@ type Scenario struct {
 	ArtistsPerUser float64 // distinct artists per eligible listener
 }
 
-// Plays is the plays inside the Wrapped window.
-func (s Scenario) Plays() float64 { return s.PlaysPerDay * s.WindowDays }
+// Streams is the plays of 30 seconds or more inside the Wrapped window.
+func (s Scenario) Streams() float64 { return s.StreamsPerDay * s.WindowDays }
+
+// Plays is every play event in the window, skips included, which is what has
+// to be read and decoded before the short ones are dropped.
+func (s Scenario) Plays(r Rates) float64 { return s.Streams() / r.StreamShare }
 
 // Stage is the cost of one step of the pipeline at a scenario's scale.
 type Stage struct {
@@ -135,8 +141,8 @@ const (
 
 // Project prices every stage.
 func Project(s Scenario, r Rates) []Stage {
-	plays := s.Plays()
-	counted := plays * r.CountedShare
+	plays := s.Plays(r)
+	counted := s.Streams()
 	entries := s.EligibleUsers * s.ArtistsPerUser
 	adults := s.EligibleUsers * s.AdultShare
 	billions := plays / 1e9
