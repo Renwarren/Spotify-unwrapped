@@ -282,3 +282,66 @@ func TestListeningShape(t *testing.T) {
 		}
 	}
 }
+
+func artistID(t *testing.T, w *World, name string) uint32 {
+	t.Helper()
+	for id, n := range w.names {
+		if n == name {
+			return id
+		}
+	}
+	t.Fatalf("no artist named %q", name)
+	return 0
+}
+
+func TestMainstreamGiantsLeadTheCatalogue(t *testing.T) {
+	w := mustNew(t, testCfg).World()
+	for id, want := range []string{"Taylor Swift", "Drake", "Beyoncé", "The Weeknd"} {
+		if got := w.ArtistName(uint32(id)); got != want {
+			t.Errorf("artist %d = %q, want %q", id, got, want)
+		}
+	}
+	if got := w.ArtistName(uint32(w.artists) - 1); got == "" {
+		t.Error("unnamed artists still need a name")
+	}
+}
+
+func TestNicheArtistsHaveFewButDevotedListeners(t *testing.T) {
+	d := mustNew(t, Config{Seed: 5, Users: 4000, Plays: 800_000})
+	niche := artistID(t, d.World(), "Tchakala VIP")
+	if got := groups[d.World().artistGroup[niche]].name; got != "cameroonian-urban" {
+		t.Fatalf("Tchakala VIP is in group %q", got)
+	}
+
+	plays := make([]int, len(d.users))
+	onNiche := make([]int, len(d.users))
+	for e := range d.Events() {
+		plays[e.User]++
+		if e.Artist == niche {
+			onNiche[e.User]++
+		}
+	}
+
+	var fans, listeners, devoted int
+	for i, u := range d.users {
+		if onNiche[i] > 0 {
+			listeners++
+		}
+		if u.Superfan != "Tchakala VIP" || plays[i] < 100 {
+			continue
+		}
+		fans++
+		if float64(onNiche[i])/float64(plays[i]) >= 0.25 {
+			devoted++
+		}
+	}
+	if fans == 0 {
+		t.Fatal("no superfans of Tchakala VIP to measure")
+	}
+	if devoted < fans*8/10 {
+		t.Errorf("only %d of %d superfans give the artist 25%% of their plays", devoted, fans)
+	}
+	if listeners > len(d.users)/10 {
+		t.Errorf("%d listeners is not niche for %d users", listeners, len(d.users))
+	}
+}
