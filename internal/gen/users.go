@@ -9,6 +9,8 @@ const (
 	heavyShare     = 0.01 // fraction of users who are heavy listeners
 	heavyWeight    = 40   // a heavy listener plays this many times the average
 	multiTasteRate = 0.10
+	superfanRate   = 0.04 // of users whose main taste has niche artists
+	superfanShare  = 0.40 // of a superfan's plays that go to that artist
 	// Play counts are heavy-tailed: most listeners are light, a few play a lot.
 	activitySigma = 1.0
 )
@@ -21,10 +23,13 @@ type User struct {
 	Age     int      `json:"age"`
 	Groups  []string `json:"groups"`
 	Heavy   bool     `json:"heavy"`
+	// Superfan names the niche artist a user plays obsessively, if any.
+	Superfan string `json:"superfan,omitempty"`
 
 	offsetMin int
 	groupIdx  []int
 	weight    float64 // share of all plays, relative to other users
+	fanOf     uint32
 }
 
 var groupsByCountry = func() map[string][]int {
@@ -39,7 +44,7 @@ var groupsByCountry = func() map[string][]int {
 
 var countryCDF = newCDF(len(countries), func(i int) float64 { return countries[i].weight })
 
-func newUser(seed uint64, id uint32) User {
+func newUser(seed uint64, id uint32, w *World) User {
 	// The high bit keeps this stream apart from the play stream of the same user.
 	r := rand.New(rand.NewPCG(seed, uint64(id)|1<<32))
 	c := countries[countryCDF.sample(r)]
@@ -62,6 +67,11 @@ func newUser(seed uint64, id uint32) User {
 	}
 	for _, g := range u.groupIdx {
 		u.Groups = append(u.Groups, groups[g].name)
+	}
+	// Drawn last so users without niche artists keep their existing streams.
+	if niche := w.niche[u.groupIdx[0]]; len(niche) > 0 && r.Float64() < superfanRate {
+		u.fanOf = niche[r.IntN(len(niche))]
+		u.Superfan = w.ArtistName(u.fanOf)
 	}
 	return u
 }

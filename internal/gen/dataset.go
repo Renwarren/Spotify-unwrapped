@@ -17,10 +17,10 @@ const (
 	globalShare  = 0.30 // of newly discovered artists, from the mainstream pool
 	exploreShare = 0.05 // of newly discovered artists, from anywhere
 
-	newArtistRate   = 0.33 // a play discovers an artist the user has not played yet
-	replayTrackRate = 0.50 // a replayed artist comes back with the same track
+	newArtistRate   = 0.33  // a play discovers an artist the user has not played yet
+	replayTrackRate = 0.50  // a replayed artist comes back with the same track
 	repeatTrackRate = 0.065 // the previous track plays again straight away
-	sameArtistRate  = 0.12 // the next track is by the previous artist
+	sameArtistRate  = 0.12  // the next track is by the previous artist
 
 	fullListenRate = 0.526
 	partialRate    = 0.205
@@ -66,7 +66,7 @@ func New(cfg Config) (*Dataset, error) {
 	}
 	d := &Dataset{cfg: cfg, world: newWorld(cfg.Artists), users: make([]User, cfg.Users)}
 	for i := range d.users {
-		d.users[i] = newUser(cfg.Seed, uint32(i))
+		d.users[i] = newUser(cfg.Seed, uint32(i), d.world)
 		d.totalWeight += d.users[i].weight
 	}
 	return d, nil
@@ -121,6 +121,9 @@ func (d *Dataset) playSession(r *rand.Rand, u *User, s session, buf []Event) []E
 func (d *Dataset) next(r *rand.Rand, u *User, history []Event, prev *Event) Event {
 	var artist, track uint32
 	switch x := r.Float64(); {
+	case u.Superfan != "" && r.Float64() < superfanShare:
+		artist = u.fanOf
+		track = d.world.pickTrack(r, artist)
 	case prev != nil && x < repeatTrackRate:
 		artist, track = prev.Artist, prev.Track
 	case prev != nil && x < repeatTrackRate+sameArtistRate:
