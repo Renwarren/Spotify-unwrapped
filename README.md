@@ -154,6 +154,30 @@ Matched means a twin in any round; exact pair means both artists shared; alone m
 - **Matches are one-way.** Only 13 to 17% of twins pick each other back, and one listener was chosen by up to 62 others. Forcing mutual pairs is the optional experiment on the roadmap.
 - **The planted tastes come back out.** Twins share a main taste group 55 to 58% of the time against 20% by chance, and the superfans of a niche artist such as Tchakala VIP, who give it 40% of their plays, are matched with each other across countries (a test).
 
+## Audio Twin, method B: embeddings
+
+Method A needs two chosen artists to match exactly. Method B describes each listener by a short vector and looks for the nearest one in another country, so near misses still count.
+
+**Embeddings (Go, `internal/embed`).** The listener-by-artist matrix holds `log(1 + minutes)` times `1 + ln(listeners / artist's listeners)`, so a lot of listening counts for more and a rare artist counts for more still (tf-idf). Implicit-feedback ALS factorises it into 64 numbers per listener and per artist: it alternates between solving every listener's vector with the artists fixed and every artist's with the listeners fixed, one small linear system per row, solved by Cholesky decomposition on all cores. An artist nobody played counts as a weak "no" rather than as missing data.
+
+```
+go run ./cmd/embed -users 100000 -plays 10000000
+```
+
+On 27,453 eligible listeners and 189,264 artists (1.1M listener-artist pairs), 64 factors and 8 rounds took 26 s on the dev laptop, and the loss fell from 1.46e8 after the first round to 6.9e7. A test checks that the loss never rises, and that listeners with the same main taste end up closer: mean cosine 0.51 within a taste group against 0.23 across.
+
+`cmd/embed` writes NumPy files (`users.npy` and friends) that Python reads directly. Go's writer is checked against NumPy's reader with fixture files in `python/twin-ann/tests/fixtures`.
+
+**The exact baseline (Python, `python/twin-ann`, managed by uv).** For each query, the cosine similarity to every adult in another country, by one matrix product. It is the true answer that approximate indexes will be measured against.
+
+```
+cd python/twin-ann
+uv run python -m twin_ann.exact ../../data/embeddings --queries 2000
+uv run pytest
+```
+
+On 23,081 adults it answers 8,100 queries a second. The nearest twin shares the listener's main taste group 75.9% of the time, against 20.2% for two random listeners and 55 to 58% for method A's pairs of artists. Two more candidate definitions come from the vectors: the played artist closest to a listener's own vector as the core, and the played artist farthest from the core as the distinct one. The comparison with method A comes after the approximate indexes.
+
 ## The opened-Wrapped counter
 
 The intro screen shows how many people have opened their Wrapped. Every open adds one, millions of screens read it, and the three readings above show its shape: a launch spike, then a long tail. Two parts, in `internal/counter` and `internal/launch`.
