@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -130,4 +131,37 @@ func TestReadWrapped(t *testing.T) {
 		w.Yearly.TotalMs != 1000 || w.Party.LongestStreak != 2 {
 		t.Errorf("unexpected decode: %+v", w)
 	}
+}
+
+// BenchmarkPlays measures decoding the export's JSON, one record at a time. The
+// records are shaped like the real ones: pretty-printed, with names of typical length.
+func BenchmarkPlays(b *testing.B) {
+	var sb strings.Builder
+	sb.WriteString("[ ")
+	const records = 50_000
+	for i := range records {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		fmt.Fprintf(&sb, "{\n  \"endTime\" : \"2026-03-%02d %02d:%02d\",\n  \"artistName\" : \"Artist number %d\",\n  \"trackName\" : \"A song title %d\",\n  \"msPlayed\" : %d\n}",
+			1+i%28, i%24, i%60, i%5000, i, 30_000+i%200_000)
+	}
+	sb.WriteString(" ]")
+	data := sb.String()
+
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	for range b.N {
+		n := 0
+		for _, err := range Plays(strings.NewReader(data)) {
+			if err != nil {
+				b.Fatal(err)
+			}
+			n++
+		}
+		if n != records {
+			b.Fatalf("decoded %d plays, want %d", n, records)
+		}
+	}
+	b.ReportMetric(float64(records)*float64(b.N)/b.Elapsed().Seconds(), "plays/s")
 }
