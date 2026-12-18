@@ -37,6 +37,40 @@ type ResultID struct {
 	Counted    int
 }
 
+// ArtistMs is one eligible user's total listening to one artist.
+type ArtistMs struct {
+	User, Artist uint32
+	Ms           int64
+}
+
+// ComputeIDsWithArtists is ComputeIDs plus every eligible user's total for every
+// artist they played, the input to the top-fan ranking.
+func ComputeIDsWithArtists(events iter.Seq[model.Event], rules Rules) (ResultID, []ArtistMs) {
+	byUser := map[uint32][]model.Event{}
+	var res ResultID
+	for e := range events {
+		res.Events++
+		if rules.CountsEvent(e) {
+			res.Counted++
+			byUser[e.User] = append(byUser[e.User], e)
+		}
+	}
+	res.Reports = make(map[uint32]ReportID)
+	var pairs []ArtistMs
+	for user, evs := range byUser {
+		report, artists, ok := buildReport(user, evs, rules)
+		if !ok {
+			res.Ineligible++
+			continue
+		}
+		res.Reports[user] = report
+		for _, a := range artists {
+			pairs = append(pairs, ArtistMs{User: user, Artist: a.Artist, Ms: a.Ms})
+		}
+	}
+	return res, pairs
+}
+
 // ComputeIDs keeps each user's counted plays as a flat slice of pointer-free
 // events and aggregates them at the end. Compared with v0's nested string
 // maps it holds far less memory and gives the garbage collector almost
@@ -71,6 +105,13 @@ func ComputeIDs(events iter.Seq[model.Event], rules Rules) ResultID {
 // Profiling showed sorting the events dominated the whole pipeline, so only
 // one sort touches every event; the rest work on much smaller data.
 func BuildReport(user uint32, evs []model.Event, rules Rules) (ReportID, bool) {
+	r, _, ok := buildReport(user, evs, rules)
+	return r, ok
+}
+
+// buildReport also returns the user's total for every artist, which the
+// top-fan stage needs and BuildReport discards.
+func buildReport(user uint32, evs []model.Event, rules Rules) (ReportID, []RankedID, bool) {
 	r := ReportID{User: user, FirstSong: evs[0]}
 	// A day's total goes straight into its slot because the window is short
 	// and fixed, which avoids sorting the events by time.
@@ -100,15 +141,15 @@ func BuildReport(user uint32, evs []model.Event, rules Rules) (ReportID, bool) {
 
 // rank finishes a report from per-song tallies: eligibility, artist totals and
 // the top lists. v1 and the rollup version share it, so they cannot drift apart.
-func rank(r ReportID, songs []RankedID, rules Rules) (ReportID, bool) {
+func rank(r ReportID, songs []RankedID, rules Rules) (ReportID, []RankedID, bool) {
 	artists := artistTallies(songs)
 	if len(songs) < rules.MinSongs || len(artists) < rules.MinArtists {
-		return ReportID{}, false
+		return ReportID{}, nil, false
 	}
 	r.Songs, r.Artists = len(songs), len(artists)
 	r.TopSongs = topIDs(songs, rules.TopN)
 	r.TopArtists = topIDs(artists, rules.TopN)
-	return r, true
+	return r, artists, true
 }
 
 // songTallies counts runs of one track in events sorted by track.
