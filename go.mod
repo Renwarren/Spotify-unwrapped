@@ -1,3 +1,3 @@
-module github.com/Renwarren/spotify-unwrapped
+module unwrapped
 
 go 1.27.5
