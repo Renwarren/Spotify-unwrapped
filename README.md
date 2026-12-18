@@ -108,6 +108,32 @@ Same single process and same answers, but names become integer IDs and each user
 
 Memory drops by 40% and GC CPU by 60 times at 100M plays, and throughput no longer falls as the data grows. Wall time includes generating the plays, which is about a quarter of it, so v1's compute is faster than the table suggests. The next stage spreads the per-user work across cores.
 
+## Parallel designs
+
+Three ways to spread the per-user work over cores, all reading through bounded channels (so a slow stage stalls its producers instead of piling up memory) and all producing exactly v1's reports:
+
+- **shared map:** every aggregator appends to one map behind one mutex, locked per event
+- **sharded maps:** 256 maps with one lock each
+- **partition by user:** each user belongs to one owner, chosen by hashing the ID; producers route events to owners over channels, so owners keep private maps and take no locks
+
+```
+go run ./cmd/bench -version sharded -workers 1,2,4,8,12 -plays 20000000
+```
+
+20M plays for 200k users, events generated before timing so only aggregation is measured (`-preload`, the default). Wall time, with speedup over each design's own single worker in brackets. The single-threaded v1 takes 3.8 s on the same data and v0 takes 7.8 s.
+
+| Workers | Shared map  | Sharded maps | Partition by user |
+| ------- | ----------- | ------------ | ----------------- |
+| 1       | 4.08 s      | 4.29 s       | 4.13 s            |
+| 2       | 2.35 s (1.7x) | 2.25 s (1.9x) | 2.21 s (1.9x)  |
+| 4       | 1.90 s (2.2x) | 1.59 s (2.7x) | 1.56 s (2.6x)  |
+| 8       | 1.72 s (2.4x) | 1.08 s (4.0x) | 1.08 s (3.8x)  |
+| 12      | 2.07 s (2.0x) | 1.00 s (4.3x) | 0.96 s (4.3x)  |
+
+The shared map stops scaling at 4 workers and gets slower at 12. The mutex profile (`-mutexprofile`) shows why: at 12 workers it records 10.5 s spent waiting for the lock inside a run of about 2 s, against 1.2 s for sharded maps. The other two reach 4.3x. This laptop has 12 threads but only 2 are fast cores (the rest are efficiency cores), so a speedup near 12x was never possible.
+
+Sharded and partitioned are equal here because user IDs spread evenly over 256 shards. Heavy listeners and popular artists are the hot keys that should separate them, and that is next.
+
 ## Checking against a real export
 
 Put your export's `StreamingHistory_music_*.json` files in `spotify_data/` (gitignored), and the numbers from your in-app Wrapped in `spotify_data/wrapped2026.json`:

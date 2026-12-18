@@ -77,11 +77,15 @@ func (d *Dataset) World() *World { return d.world }
 func (d *Dataset) Users() []User { return d.users }
 
 // Events yields plays user by user, each user's plays in time order.
-func (d *Dataset) Events() iter.Seq[Event] {
+func (d *Dataset) Events() iter.Seq[Event] { return d.EventsStripe(0, 1) }
+
+// EventsStripe yields the plays of users i, i+n, i+2n, and so on. The n stripes
+// together hold exactly Events, so n goroutines can generate in parallel.
+func (d *Dataset) EventsStripe(i, n int) iter.Seq[Event] {
 	return func(yield func(Event) bool) {
 		var buf []Event
-		for i := range d.users {
-			buf = d.userEvents(&d.users[i], buf[:0])
+		for u := i; u < len(d.users); u += n {
+			buf = d.userEvents(&d.users[u], buf[:0])
 			for _, e := range buf {
 				if !yield(e) {
 					return
