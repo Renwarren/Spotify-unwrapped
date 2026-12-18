@@ -124,6 +124,37 @@ The final job is about twice as fast as v1, and the daily work is 3.7 s of total
 
 Profiling the final job found that half of it went on fully sorting every user's songs to keep five. Selecting the top five instead sped up v1 by about a fifth and the final job by over a third, and stopped each report from holding on to a user's whole song list.
 
+## Top fans
+
+"Top 0.05% of this artist's listeners" and "fan number 1,234" need a second shuffle: every user's total per artist moves to wherever that artist's listeners are ranked. A fan stands ahead of another if they played the artist longer, and on a tie the lower user ID wins, so every design gives identical answers. Listeners are eligible users only. Three placements, one ranking routine (`internal/fans`):
+
+- **by artist:** an artist's listeners all go to one worker. A lookup touches one worker.
+- **split all:** every artist is spread over every worker. Load is even, but a lookup asks every worker.
+- **split hot:** only artists above a quarter of a fair share are spread. Most lookups stay on one worker.
+
+```
+go run ./cmd/bench -version fans -workers 12 -plays 20000000
+```
+
+20M plays: 2.3M listener-artist entries, and the standings of every eligible user's top 5 artists (269k lookups). At 12 workers:
+
+| Design     | Wall time | Busiest worker vs average |
+| ---------- | --------- | ------------------------- |
+| by artist  | 101 ms    | 1.18x                     |
+| split all  | 321 ms    | 1.00x                     |
+| split hot  | 114 ms    | 1.18x                     |
+
+With 12 workers the skew barely shows, and splitting every artist only costs time. The skew grows with the number of partitions, because the biggest artist is a fixed share of all entries while the fair share shrinks. The same entries over more partitions (busiest partition against the average):
+
+| Partitions | by artist | split all | split hot |
+| ---------- | --------- | --------- | --------- |
+| 12         | 1.2x      | 1.0x      | 1.2x      |
+| 128        | 3.0x      | 1.0x      | 1.3x      |
+| 1,024      | 19x       | 1.1x      | 1.4x      |
+| 8,192      | 148x      | 1.2x      | 1.8x      |
+
+At the thousands of workers Spotify would use, one worker would hold 148 times the average if artists were kept whole, and the job would wait on it. Splitting only the hot artists keeps the balance and the cheap lookups. In the synthetic data, the superfans of a niche artist such as Tchakala VIP take the first ranks of its few listeners, as planted.
+
 ## Parallel designs
 
 Three ways to spread the per-user work over cores, all reading through bounded channels (so a slow stage stalls its producers instead of piling up memory) and all producing exactly v1's reports:

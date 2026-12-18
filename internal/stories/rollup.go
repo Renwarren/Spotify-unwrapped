@@ -136,7 +136,7 @@ func FromRollups(r Rollup, rules Rules) (ResultID, error) {
 			}
 			songs = append(songs, song)
 		}
-		if rep, ok := rank(report, songs, rules); ok {
+		if rep, _, ok := rank(report, songs, rules); ok {
 			res.Reports[user] = rep
 		} else {
 			res.Ineligible++
