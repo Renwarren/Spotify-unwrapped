@@ -1,6 +1,10 @@
 package stories
 
-import "time"
+import (
+	"time"
+
+	"unwrapped/internal/model"
+)
 
 // Rules decides which plays count and who gets a Wrapped.
 type Rules struct {
@@ -29,4 +33,10 @@ func Wrapped2026In(loc *time.Location) Rules {
 
 func (r Rules) counts(at time.Time, ms int64) bool {
 	return ms >= r.MinPlayMs && !at.Before(r.Start) && at.Before(r.End)
+}
+
+// countsEvent is counts for integer events, whose time is whole unix seconds.
+func (r Rules) countsEvent(e model.Event) bool {
+	at := int64(e.Time)
+	return int64(e.MsPlayed) >= r.MinPlayMs && at >= r.Start.Unix() && at < r.End.Unix()
 }
