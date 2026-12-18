@@ -93,6 +93,28 @@ Measured on the dev laptop (12 threads, 15.7 GB):
 
 Memory grows linearly at about 66 bytes per play, and at 100M plays the collector burns more CPU time (89 s across cores) than the run takes on the clock, so throughput halves. The next stages attack both: integer IDs instead of strings, and workers that each own their users.
 
+## Checking against a real export
+
+Put your export's `StreamingHistory_music_*.json` files in `spotify_data/` (gitignored), and the numbers from your in-app Wrapped in `spotify_data/wrapped2026.json`:
+
+```json
+{"minutes": 0, "songs": 0, "artists": 0, "topArtist": "..."}
+```
+
+```
+go run ./cmd/pipeline -in spotify_data -expected spotify_data/wrapped2026.json
+go test ./internal/validate
+```
+
+The command prints your stories, compares them with the in-app numbers, and reruns the pipeline with one rule changed at a time. The test skips when the expected file is missing.
+
+What the author's export showed:
+
+- Minutes and distinct songs land within 1% of the app once the published rules are applied: plays of 30 seconds or more, and the November 15 cutoff.
+- Dropping the 30-second rule inflates songs by about a fifth. Ignoring the cutoff inflates minutes by about a sixth. Using local time instead of UTC moves minutes by about 0.1%.
+- Distinct artists come out about a fifth lower, and no rule explains it. The export names one artist per play, while the app probably also credits featured artists. Parsing "feat." tags out of track titles recovers about a quarter of the gap, so that is a likely part of the answer, not all of it.
+- The top artist matches.
+
 ## References
 
 - Spotify Engineering, [Spotify Unwrapped: How we brought you a decade of data](https://engineering.atspotify.com/2020/2/spotify-unwrapped-how-we-brought-you-a-decade-of-data) (2020): Bigtable, one row per user, reusing yearly aggregates, ~25% lower cost at ~5x the data
