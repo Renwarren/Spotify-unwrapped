@@ -72,7 +72,7 @@ The pipeline runs on my real history, and its output is compared to Spotify's Wr
 go run ./cmd/gen -users 10000 -plays 1000000 -out data/small
 ```
 
-Writes `users.jsonl`, `artists.jsonl` and `plays.bin` (20-byte records; `-format jsonl` for readable plays). The same `-seed` always gives the same data. On the dev laptop, 100M plays for 1M users takes about 30 seconds and 2 GB.
+Writes `users.jsonl`, `artists.jsonl` and `plays.bin` (20-byte records; `-format jsonl` for readable plays). The same `-seed` always gives the same data. On the dev laptop, 100M plays for 1M users takes about 20 seconds and 2.3 GB.
 
 ## References
 
