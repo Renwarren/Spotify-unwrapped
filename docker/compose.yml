@@ -1,0 +1,20 @@
+# ScyllaDB sized for a laptop: two cores and two gigabytes, so the load test
+# measures the store's behaviour and not the machine's size. Data survives a
+# restart in a named volume; restarting empties Scylla's cache, which is how the
+# cold-cache runs start.
+services:
+  scylla:
+    image: scylladb/scylla:latest
+    command: --smp 2 --memory 2G --overprovisioned 1 --developer-mode 1
+    ports:
+      - "9042:9042"
+    volumes:
+      - scylla-data:/var/lib/scylla
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'describe keyspaces' >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+volumes:
+  scylla-data:
