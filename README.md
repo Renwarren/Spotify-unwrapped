@@ -215,6 +215,35 @@ How they scale. The listeners beyond the first 23,000 are real vectors with adde
 - **Approximate twins can look better than exact ones.** At `k=50` the approximate twins share the listener's main taste group more often (83 to 87%) than the exact ones do (78%). The reason is that the misses cluster on listeners whose exact nearest neighbour is a taste mismatch: on the 23,000-listener vectors, the 60 queries (of 1,000) where Annoy found nothing or a different twin had exact twins that shared a taste only 3% of the time. At `k=400` the two agree (78 to 79%).
 - **Not run:** 10M and 100M listeners. Annoy with 100 trees took 1.2 GB at 1M, so 10M would take about 12 GB of the 15.7 GB, and a Voyager build would take over half an hour. The augmented vectors are real ones plus noise (length 1.0, which gives a nearest-twin cosine of 0.61, close to the real 0.58), so they test scale and geometry, not taste, and their taste labels mean little.
 
+## Audio Twin: method A against method B
+
+Both methods on the same 27,453 eligible listeners (23,081 adults), plus the embedding-based definitions of the two artists.
+
+```
+go run ./cmd/compare
+```
+
+| Method                      | Matched | Round 1/2/3 | Mutual | Never chosen | Most chosen | Same taste | Superfans together |
+| --------------------------- | ------- | ----------- | ------ | ------------ | ----------- | ---------- | ------------------ |
+| A: top / tf-idf             | 79.3%   | 2/67/10%    | 16.2%  | 52.4%        | 33          | 58%        | 100%               |
+| A: top / off-genre          | 91.9%   | 21/49/22%   | 18.5%  | 47.5%        | 60          | 55%        | 100%               |
+| A: top / farthest           | 98.6%   | 3/67/29%    | 12.4%  | 40.9%        | 33          | 46%        | 100%               |
+| A: central / off-genre      | 75.6%   | 0/0/75%     | 13.0%  | 51.2%        | 34          | 40%        | 0%                 |
+| A: central, 20+ / off-genre | 96.6%   | 10/79/8%    | 31.1%  | 42.0%        | 26          | 70%        | 71%                |
+| A: central, 20+ / farthest  | 98.9%   | 15/74/10%   | 30.3%  | 41.1%        | 15          | 69%        | 71%                |
+| B: nearest vector (exact)   | 100%    | -           | 33.2%  | 47.8%        | 48          | 76%        | 22%                |
+| B: forced mutual pairs      | 92.5%   | -           | 100%   | 7.5%         | 1           | 72%        | 20%                |
+
+Same taste is the share of twins with the same main taste group (chance is 20%). Superfans together is the share of niche-artist superfans whose twin is a fan of the same artist. "Central" is the played artist closest to the listener's vector; "farthest" is the played artist farthest from the core in vector terms.
+
+- **The planted tastes come back out in both, B better.** Vectors reach 76% against 55 to 58% for the count-based pairs, with chance at 20%.
+- **Method A's exact pair barely matters.** Round 1, the pair Spotify describes, matches 2 to 21% of listeners. Most matches come from sharing only the core artist (round 2) or only the distinct one.
+- **Picking the central artist needs a floor.** Without one, the factorisation gives an artist that a single person plays a vector fitted exactly to that person, so it looks closest to them whatever their taste. 75% of matches then happen only in round 3 and taste agreement falls to 40%. Requiring 20 listeners per artist fixes it.
+- **The best of both: a vector-chosen core with bucket matching.** Central core (20+ listeners) with the off-genre distinct artist gives 70% taste agreement, 31% mutual matches and fewer picks per listener (most chosen 26 against 60), and still pairs 71% of the superfans of a niche artist. Pure vectors find those only 22% of the time: a superfan's vector averages their whole listening, so their nearest neighbour is a generic fan of the same taste, while an artist-pair bucket finds the person who plays the same niche artist.
+- **Niche cross-country matches do occur.** A quarter to a third of the Canadian and French listeners with a Cameroonian-urban taste got a twin in Cameroon. That is no more than chance (45% if they had picked among the other listeners of that taste): similarity does not depend on country, and a taste shared by three countries is found equally in all three.
+- **One-way twins.** Method B's nearest twin picks you back 33% of the time, method A's pairs 12 to 18%. In every method about half the listeners are nobody's twin and the most popular 1% receive 5 to 10% of the choices. Forcing two-way twins with a greedy pairing pairs 92.5% of listeners and costs 4% of the similarity (cosine 0.563 against 0.589).
+- **Cost.** All of method A's matching, after the profiles both methods share, takes 50 to 250 ms. Method B adds a 28 s vector fit and 5.2 s to search 23,000 adults against each other, which grows with the square of the listeners: the approximate indexes above bring that to about a millisecond a query.
+
 ## The opened-Wrapped counter
 
 The intro screen shows how many people have opened their Wrapped. Every open adds one, millions of screens read it, and the three readings above show its shape: a launch spike, then a long tail. Two parts, in `internal/counter` and `internal/launch`.
