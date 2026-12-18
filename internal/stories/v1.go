@@ -87,15 +87,6 @@ func BuildReport(user uint32, evs []model.Event, rules Rules) (ReportID, bool) {
 
 	// A track belongs to one artist, so its ID alone identifies the song.
 	slices.SortFunc(evs, func(a, b model.Event) int { return cmp.Compare(a.Track, b.Track) })
-	songs := songTallies(evs)
-	artists := artistTallies(songs)
-	if len(songs) < rules.MinSongs || len(artists) < rules.MinArtists {
-		return ReportID{}, false
-	}
-	r.Songs, r.Artists = len(songs), len(artists)
-	r.TopSongs = topIDs(songs, rules.TopN)
-	r.TopArtists = topIDs(artists, rules.TopN)
-
 	var bestDay int64
 	for i, ms := range days {
 		// Days run in order, so a tie keeps the earlier one.
@@ -104,6 +95,19 @@ func BuildReport(user uint32, evs []model.Event, rules Rules) (ReportID, bool) {
 		}
 	}
 	r.BiggestDay = time.Unix(bestDay*86400, 0).UTC()
+	return rank(r, songTallies(evs), rules)
+}
+
+// rank finishes a report from per-song tallies: eligibility, artist totals and
+// the top lists. v1 and the rollup version share it, so they cannot drift apart.
+func rank(r ReportID, songs []RankedID, rules Rules) (ReportID, bool) {
+	artists := artistTallies(songs)
+	if len(songs) < rules.MinSongs || len(artists) < rules.MinArtists {
+		return ReportID{}, false
+	}
+	r.Songs, r.Artists = len(songs), len(artists)
+	r.TopSongs = topIDs(songs, rules.TopN)
+	r.TopArtists = topIDs(artists, rules.TopN)
 	return r, true
 }
 
@@ -140,16 +144,38 @@ func artistTallies(songs []RankedID) []RankedID {
 	return out
 }
 
-// topIDs breaks ties by ID because IDs are all the pipeline has. v0 breaks
-// them by name, so tied entries can differ between versions.
+// topIDs returns the n best items, ordered by streams, then minutes, then ID,
+// so equal listeners get the same list on every run. v0 breaks exact ties by
+// name, so tied entries can differ between versions.
+//
+// It keeps a short sorted list instead of sorting everything: a user can have
+// thousands of songs and only five are wanted.
 func topIDs(items []RankedID, n int) []RankedID {
-	slices.SortFunc(items, func(a, b RankedID) int {
-		return cmp.Or(
-			cmp.Compare(b.Streams, a.Streams),
-			cmp.Compare(b.Ms, a.Ms),
-			cmp.Compare(a.Artist, b.Artist),
-			cmp.Compare(a.Track, b.Track),
-		)
-	})
-	return items[:min(n, len(items))]
+	if n <= 0 {
+		return nil
+	}
+	top := make([]RankedID, 0, min(n, len(items)))
+	for _, item := range items {
+		switch {
+		case len(top) < n:
+			top = append(top, item)
+		case before(item, top[n-1]):
+			top[n-1] = item
+		default:
+			continue
+		}
+		for i := len(top) - 1; i > 0 && before(top[i], top[i-1]); i-- {
+			top[i], top[i-1] = top[i-1], top[i]
+		}
+	}
+	return top
+}
+
+func before(a, b RankedID) bool {
+	return cmp.Or(
+		cmp.Compare(b.Streams, a.Streams),
+		cmp.Compare(b.Ms, a.Ms),
+		cmp.Compare(a.Artist, b.Artist),
+		cmp.Compare(a.Track, b.Track),
+	) < 0
 }
