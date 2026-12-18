@@ -124,6 +124,36 @@ The final job is about twice as fast as v1, and the daily work is 3.7 s of total
 
 Profiling the final job found that half of it went on fully sorting every user's songs to keep five. Selecting the top five instead sped up v1 by about a fifth and the final job by over a third, and stopped each report from holding on to a user's whole song list.
 
+## Audio Twin, method A
+
+Spotify's [newsroom post](https://newsroom.spotify.com/2026-12-02/wrapped-audio-twin/) and [interview](https://spotifyselects.substack.com/p/how-spotify-wrapped-helped-listeners) say only this: look at "an artist that's core to your usual sound and one that's most distinct from your regular rotation", and match you with a listener in another country who shares that combination, 18 and over only. Neither says how either artist is chosen, what happens when nobody shares your pair, or whether matches are mutual. So `internal/twin` makes those choices explicit and compares them:
+
+- **core artist:** the one with the most minutes, or the steadiest one (played in the most different months, then most minutes).
+- **distinct artist:** by tf-idf (a big share of your minutes, but rare among everyone), or the most played one outside your two favourite genres. Never the core artist.
+- **matching:** group adults by their pair. A listener's twin is drawn from the others in the bucket who live in another country. Listeners nobody can match fall back to a shared core artist, then to a shared distinct artist. The pick is two binary searches, so a huge bucket costs the same as a small one.
+- **reveal:** the twin's city, the time of day they usually listen, their star sign, and a gift track.
+
+```
+go run ./cmd/twin -users 100000 -plays 10000000
+```
+
+100,000 users, 27,453 eligible, 500,000 artists:
+
+| Core / distinct         | Matched | Exact pair | Largest bucket | Alone | Mutual | Most picked | Same taste |
+| ----------------------- | ------- | ---------- | -------------- | ----- | ------ | ----------- | ---------- |
+| top minutes / tf-idf    | 79.3%   | 2.2%       | 9              | 96.7% | 12.8%  | 33          | 58%        |
+| top minutes / off-genre | 91.9%   | 21.0%      | 185            | 76.0% | 17.0%  | 60          | 55%        |
+| steadiest / tf-idf      | 79.8%   | 2.5%       | 10             | 96.2% | 12.9%  | 38          | 58%        |
+| steadiest / off-genre   | 92.0%   | 21.0%      | 159            | 76.0% | 17.2%  | 62          | 55%        |
+
+Matched means a twin in any round; exact pair means both artists shared; alone means nobody else has the pair. Same taste is the share of twins with the same main taste group as the listener; two random listeners share it 20% of the time.
+
+- **The exact pair is rare.** Even the better definition gives an exact twin to only a fifth of listeners, so the fallbacks do most of the work (92% matched against 21% exact). Spotify's "same combination" only works at a population far larger than the catalogue. Fixing the catalogue at 50,000 artists with 400,000 users raises the exact pair to 41% and matched to 98.5%; with 500,000 artists and the same users it is 24% and 93%.
+- **Distinct by tf-idf makes people unmatchable.** It picks artists almost nobody plays, so 97% of listeners have a pair nobody shares. The off-genre definition picks popular artists outside your taste, which many people share, and the biggest bucket grows from 9 to 185 listeners.
+- **Core definitions barely differ** on this data, where favourites are steady. They would differ for listeners who binge.
+- **Matches are one-way.** Only 13 to 17% of twins pick each other back, and one listener was chosen by up to 62 others. Forcing mutual pairs is the optional experiment on the roadmap.
+- **The planted tastes come back out.** Twins share a main taste group 55 to 58% of the time against 20% by chance, and the superfans of a niche artist such as Tchakala VIP, who give it 40% of their plays, are matched with each other across countries (a test).
+
 ## The opened-Wrapped counter
 
 The intro screen shows how many people have opened their Wrapped. Every open adds one, millions of screens read it, and the three readings above show its shape: a launch spike, then a long tail. Two parts, in `internal/counter` and `internal/launch`.

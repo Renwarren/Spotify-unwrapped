@@ -377,3 +377,16 @@ func TestGenreCatalogue(t *testing.T) {
 		t.Errorf("BTS has genres %v, want k-pop ones", names)
 	}
 }
+
+func TestEveryCountryHasCitiesAndBirthdaysAreReal(t *testing.T) {
+	for _, c := range countries {
+		if _, ok := cities[c.code]; !ok {
+			t.Errorf("no cities for %s", c.code)
+		}
+	}
+	for _, u := range mustNew(t, testCfg).users {
+		if u.City == "" || u.BirthMonth < 1 || u.BirthMonth > 12 || u.BirthDay < 1 || u.BirthDay > daysInMonth[u.BirthMonth-1] {
+			t.Fatalf("user %d has city %q and birthday %d/%d", u.ID, u.City, u.BirthMonth, u.BirthDay)
+		}
+	}
+}

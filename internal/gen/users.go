@@ -25,6 +25,10 @@ type User struct {
 	Heavy   bool     `json:"heavy"`
 	// Superfan names the niche artist a user plays obsessively, if any.
 	Superfan string `json:"superfan,omitempty"`
+	City     string `json:"city"`
+	// Birthday is only the day of the year; Age is the year.
+	BirthMonth int `json:"birthMonth"`
+	BirthDay   int `json:"birthDay"`
 
 	offsetMin int
 	groupIdx  []int
@@ -73,7 +77,35 @@ func newUser(seed uint64, id uint32, w *World) User {
 		u.fanOf = niche[r.IntN(len(niche))]
 		u.Superfan = w.ArtistName(u.fanOf)
 	}
+	// Drawn after everything else so the earlier draws keep their streams.
+	u.City = cities[c.code][r.IntN(3)]
+	u.BirthMonth = 1 + r.IntN(12)
+	u.BirthDay = 1 + r.IntN(daysInMonth[u.BirthMonth-1])
 	return u
+}
+
+// GroupIndex is the user's main taste group, as an index into the group list.
+func (u *User) GroupIndex() int { return u.groupIdx[0] }
+
+// OffsetMinutes is the user's fixed offset from UTC, for turning a play's UTC
+// time into the time on their clock.
+func (u *User) OffsetMinutes() int { return u.offsetMin }
+
+// daysInMonth treats February as 28 days, which every birthday year allows.
+var daysInMonth = [12]int{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+
+// cities lists three cities per country, by country code.
+var cities = map[string][3]string{
+	"US": {"New York", "Los Angeles", "Chicago"}, "GB": {"London", "Manchester", "Glasgow"},
+	"FR": {"Paris", "Lyon", "Marseille"}, "DE": {"Berlin", "Hamburg", "Munich"},
+	"CM": {"Douala", "Yaoundé", "Garoua"}, "NG": {"Lagos", "Abuja", "Port Harcourt"},
+	"GH": {"Accra", "Kumasi", "Tamale"}, "ZA": {"Johannesburg", "Cape Town", "Durban"},
+	"JP": {"Tokyo", "Osaka", "Nagoya"}, "KR": {"Seoul", "Busan", "Incheon"},
+	"ID": {"Jakarta", "Surabaya", "Bandung"}, "BR": {"São Paulo", "Rio de Janeiro", "Brasília"},
+	"MX": {"Mexico City", "Guadalajara", "Monterrey"}, "CO": {"Bogotá", "Medellín", "Cali"},
+	"ES": {"Madrid", "Barcelona", "Valencia"}, "CA": {"Toronto", "Montréal", "Vancouver"},
+	"AU": {"Sydney", "Melbourne", "Brisbane"}, "SE": {"Stockholm", "Gothenburg", "Malmö"},
+	"IN": {"Mumbai", "Delhi", "Bengaluru"},
 }
 
 // mainTaste prefers a group native to the country, which plants the
