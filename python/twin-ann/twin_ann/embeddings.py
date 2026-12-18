@@ -35,3 +35,31 @@ def load(directory: str | Path) -> Embeddings:
         age=np.load(directory / "age.npy"),
         taste=np.load(directory / "taste.npy"),
     )
+
+
+def augment(emb: Embeddings, n: int, noise: float = 1.0, seed: int = 1) -> Embeddings:
+    """Stretch a real set of vectors to n listeners, to see how an index behaves
+    at sizes the laptop cannot generate real listening for.
+
+    Each new listener is a random real vector plus noise of the given length
+    (1.0 makes the nearest-twin similarity close to the real vectors': 0.61 against 0.58),
+    scaled back to length 1. Country is drawn afresh from the real countries,
+    because a copied country would put every new listener's near neighbours in
+    their own country, where they can never be a twin. Age is copied. Taste is
+    copied too, so it is only a rough label here. These are not real listeners:
+    this tests geometry and scale, not taste.
+    """
+    rng = np.random.default_rng(seed)
+    base = rng.integers(0, len(emb.vectors), size=n)
+    k = emb.vectors.shape[1]
+    offset = rng.normal(size=(n, k)).astype(np.float32)
+    offset *= noise / np.linalg.norm(offset, axis=1, keepdims=True)
+    vectors = emb.vectors[base] + offset
+    vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+    return Embeddings(
+        vectors=vectors.astype(np.float32),
+        user_ids=np.arange(n, dtype=np.uint32),
+        country=rng.choice(emb.country, size=n),
+        age=emb.age[base],
+        taste=emb.taste[base],
+    )

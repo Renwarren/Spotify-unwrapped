@@ -178,6 +178,43 @@ uv run pytest
 
 On 23,081 adults it answers 8,100 queries a second. The nearest twin shares the listener's main taste group 75.9% of the time, against 20.2% for two random listeners and 55 to 58% for method A's pairs of artists. Two more candidate definitions come from the vectors: the played artist closest to a listener's own vector as the core, and the played artist farthest from the core as the distinct one. The comparison with method A comes after the approximate indexes.
 
+### Approximate indexes: Annoy and Voyager
+
+Brute force compares a listener with everyone. Two libraries avoid that: [Annoy](https://github.com/spotify/annoy), many random-projection trees that split the space by random hyperplanes (Spotify's own library), and [Voyager](https://github.com/spotify/voyager), a layered nearest-neighbour graph (HNSW) that a query hops down. Both are built over the adults only. Neither can skip a country, so a query asks for the `k` nearest and keeps the first one from another country.
+
+```
+cd python/twin-ann
+uv run python -m twin_ann.bench ../../data/embeddings-400k --queries 1000 -k 400
+uv run python -m twin_ann.bench ../../data/embeddings --augment 1000000
+```
+
+Recall@1 is how often the twin found is exactly the true nearest one; the ratio is its distance over the true distance. Real vectors, 107,355 eligible listeners, `k=400`, one query at a time:
+
+| Index                    | Build  | Size    | Median query | Queries/s | Found | Recall@1 | Distance ratio |
+| ------------------------ | ------ | ------- | ------------ | --------- | ----- | -------- | -------------- |
+| exact, brute force       | -      | 26 MiB  | -            | 1,950 (batched) | 100% | 100% | 1.000          |
+| Annoy, 10 trees          | 0.9 s  | 34 MiB  | 0.94 ms      | 1,060     | 99.6% | 75.2%    | 1.008          |
+| Annoy, 50 trees          | 2.0 s  | 77 MiB  | 3.1 ms       | 324       | 99.7% | 96.5%    | 1.001          |
+| Annoy, 100 trees         | 4.5 s  | 131 MiB | 5.2 ms       | 199       | 99.7% | 98.9%    | 1.000          |
+| Voyager, M=16, ef=400    | 7.5 s  | 35 MiB  | 1.0 ms       | 1,010     | 99.8% | 94.3%    | 1.019          |
+
+How they scale. The listeners beyond the first 23,000 are real vectors with added noise (see below), at the same settings: Annoy with 100 trees against Voyager with `ef=50`, `k=50`:
+
+| Listeners (adults) | Index    | Build   | Size     | Median query | Recall@1 |
+| ------------------ | -------- | ------- | -------- | ------------ | -------- |
+| 27k (23k)          | Annoy    | 1.8 s   | 32 MiB   | 1.1 ms       | 94.0%    |
+|                    | Voyager  | 1.7 s   | 9 MiB    | 0.17 ms      | 93.8%    |
+| 250k (210k)        | Annoy    | 11.3 s  | 289 MiB  | 1.4 ms       | 85.8%    |
+|                    | Voyager  | 31.7 s  | 81 MiB   | 0.38 ms      | 96.9%    |
+| 1M (840k)          | Annoy    | 60.3 s  | 1,157 MiB | 2.1 ms      | 75.9%    |
+|                    | Voyager  | 183.7 s | 324 MiB  | 0.31 ms      | 97.1%    |
+
+- **Annoy's recall falls as the data grows** (94%, 86%, 76%) unless it gets more trees or a larger `search_k`, and both cost memory and time. Voyager holds at about 97% and its query time barely moves. Annoy builds 3 times faster; Voyager's graph is 3.5 times smaller.
+- **Brute force is hard to beat at this size.** At 23,000 adults the exact search answers 5,300 to 6,300 queries a second, more than either index. The indexes only pay off beyond a few hundred thousand listeners: at 1M, brute force does 194 a second and Voyager 3,100.
+- **A country filter after the search needs a deep search.** With `k=50`, 6 to 10% of real listeners get no twin at all, because their 50 nearest neighbours are all in their own country (taste groups are tied to countries, so a Japanese j-pop listener's neighbours are Japanese). At `k=400` it is under 0.5%, but Annoy's queries get 5 times slower.
+- **Approximate twins can look better than exact ones.** At `k=50` the approximate twins share the listener's main taste group more often (83 to 87%) than the exact ones do (78%). The reason is that the misses cluster on listeners whose exact nearest neighbour is a taste mismatch: on the 23,000-listener vectors, the 60 queries (of 1,000) where Annoy found nothing or a different twin had exact twins that shared a taste only 3% of the time. At `k=400` the two agree (78 to 79%).
+- **Not run:** 10M and 100M listeners. Annoy with 100 trees took 1.2 GB at 1M, so 10M would take about 12 GB of the 15.7 GB, and a Voyager build would take over half an hour. The augmented vectors are real ones plus noise (length 1.0, which gives a nearest-twin cosine of 0.61, close to the real 0.58), so they test scale and geometry, not taste, and their taste labels mean little.
+
 ## The opened-Wrapped counter
 
 The intro screen shows how many people have opened their Wrapped. Every open adds one, millions of screens read it, and the three readings above show its shape: a launch spike, then a long tail. Two parts, in `internal/counter` and `internal/launch`.
