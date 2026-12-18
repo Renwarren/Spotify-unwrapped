@@ -16,6 +16,7 @@ import (
 	"unsafe"
 
 	"unwrapped/internal/bench"
+	"unwrapped/internal/fans"
 	"unwrapped/internal/gen"
 	"unwrapped/internal/model"
 	"unwrapped/internal/pipeline"
@@ -26,7 +27,7 @@ type summary struct{ plays, counted, eligible, ineligible int }
 
 func main() {
 	var cfg gen.Config
-	version := flag.String("version", "v0", "v0 (strings), v1 (integer IDs), v2 (daily rollups), or a parallel design: shared, sharded, partitioned")
+	version := flag.String("version", "v0", "v0 (strings), v1 (integer IDs), v2 (daily rollups), fans (top-fan ranking), or a parallel design: shared, sharded, partitioned")
 	workersFlag := flag.String("workers", "1", "comma-separated worker counts for the parallel designs, e.g. 1,2,4,8,12")
 	preload := flag.Bool("preload", true, "generate events before measuring, so v1 and the parallel designs are timed on aggregation alone")
 	cpuProfile := flag.String("cpuprofile", "", "write a CPU profile to this file")
@@ -56,11 +57,59 @@ func main() {
 		report(*version, cfg, 0, measure(serial(in, *version)), 0)
 	case "v2":
 		runRollups(in)
+	case "fans":
+		runFans(in, parseWorkers(*workersFlag))
 	case "shared", "sharded", "partitioned":
 		sweep(in, cfg, *version, parseWorkers(*workersFlag))
 	default:
 		log.Fatalf("unknown version %q", *version)
 	}
+}
+
+var fanDesigns = []struct {
+	name string
+	span func(entries []stories.ArtistMs, workers int) fans.Span
+}{
+	{"by artist", func(_ []stories.ArtistMs, w int) fans.Span { return fans.ByArtist(w) }},
+	{"split all", func(_ []stories.ArtistMs, w int) fans.Span { return fans.SplitAll(w) }},
+	{"split hot", fans.SplitHot},
+}
+
+// runFans times the top-fan ranking per design, then shows how unevenly each
+// design would spread the entries over many more partitions than this laptop
+// has threads, which is where a popular artist starts to hurt.
+func runFans(in input, workers []int) {
+	events := in.events
+	if !in.preloaded() {
+		events = slices.Collect(in.d.Events())
+	}
+	res, entries := stories.ComputeIDsWithArtists(slices.Values(events), stories.Wrapped2026())
+	queries := fans.QueriesFrom(res)
+	fmt.Printf("%d listener-artist entries from %d eligible users, %d standings asked for\n",
+		len(entries), len(res.Reports), len(queries))
+
+	for _, w := range workers {
+		for _, d := range fanDesigns {
+			span := d.span(entries, w)
+			m := bench.Measure(func() { fans.Rank(entries, queries, w, span) })
+			fmt.Printf("%-10s x%-3d wall=%s  peak heap=%d MiB  busiest worker holds %.2fx the average\n",
+				d.name, w, m.Wall.Round(time.Millisecond), m.PeakHeap>>20, imbalance(entries, w, span))
+		}
+	}
+
+	fmt.Println("busiest partition against the average, by number of partitions:")
+	for _, p := range []int{12, 128, 1024, 8192} {
+		fmt.Printf("  %5d partitions:", p)
+		for _, d := range fanDesigns {
+			fmt.Printf("  %s %.1fx", d.name, imbalance(entries, p, d.span(entries, p)))
+		}
+		fmt.Println()
+	}
+}
+
+func imbalance(entries []stories.ArtistMs, partitions int, span fans.Span) float64 {
+	loads := fans.Loads(entries, partitions, span)
+	return float64(slices.Max(loads)) / (float64(len(entries)) / float64(partitions))
 }
 
 // runRollups times the two phases of v2 apart: the daily jobs, which run all
