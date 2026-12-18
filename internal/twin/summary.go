@@ -75,3 +75,36 @@ func Summarize(keys []Key, twins []Twin, taste func(user uint32) int) Summary {
 	}
 	return s
 }
+
+// Spread says how evenly the twin choices are shared out.
+type Spread struct {
+	NeverChosen  float64 // share of listeners that nobody was matched with
+	MostChosen   int     // the most times one listener was chosen
+	Top1PctShare float64 // share of all choices that went to the most-chosen 1% of listeners
+}
+
+// SpreadOf measures how often each of the listeners was picked as a twin.
+func SpreadOf(listeners int, twins []Twin) Spread {
+	chosen := map[uint32]int{}
+	for _, t := range twins {
+		chosen[t.Twin]++
+	}
+	counts := make([]int, 0, len(chosen))
+	for _, n := range chosen {
+		counts = append(counts, n)
+	}
+	slices.SortFunc(counts, func(a, b int) int { return b - a })
+
+	s := Spread{NeverChosen: 1 - float64(len(chosen))/float64(listeners)}
+	if len(counts) > 0 {
+		s.MostChosen = counts[0]
+	}
+	top, sum := max(1, listeners/100), 0
+	for _, n := range counts[:min(top, len(counts))] {
+		sum += n
+	}
+	if len(twins) > 0 {
+		s.Top1PctShare = float64(sum) / float64(len(twins))
+	}
+	return s
+}

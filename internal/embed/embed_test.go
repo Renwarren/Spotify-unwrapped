@@ -163,7 +163,7 @@ func TestListenersWithTheSameTasteEndUpCloser(t *testing.T) {
 
 func TestEmbeddingDefinitionsPickPlayedArtists(t *testing.T) {
 	m, _, ls := smallModel(t)
-	core, distinct := m.CoreCentral(), m.DistinctFarthest(0.02)
+	core, distinct := m.CoreCentral(0), m.DistinctFarthest(0.02)
 	for _, l := range ls[:300] {
 		c := core(l)
 		dist := distinct(twin.Context{}, l, c)
@@ -182,5 +182,33 @@ func TestAFailedSolveIsReportedNotHung(t *testing.T) {
 	cfg.Factors, cfg.Iterations, cfg.Lambda, cfg.Workers = 8, 2, -100, 3 // not positive definite
 	if _, err := Fit(NewMatrix(ls[:200]), cfg); err == nil {
 		t.Error("expected an error from a system that cannot be solved")
+	}
+}
+
+func TestCoreCentralHonoursTheListenerFloor(t *testing.T) {
+	m, _, ls := smallModel(t)
+	_, cols := m.indexes()
+	listeners := func(artist uint32) int {
+		j := cols[artist]
+		return int(m.byItem.start[j+1] - m.byItem.start[j])
+	}
+	const floor = 20
+	withFloor, raw := m.CoreCentral(floor), m.CoreCentral(0)
+
+	var rawLoners int
+	for _, l := range ls {
+		if listeners(raw(l)) < floor {
+			rawLoners++
+		}
+		eligible := false
+		for _, a := range l.Artists {
+			eligible = eligible || listeners(a.Artist) >= floor
+		}
+		if got := listeners(withFloor(l)); eligible && got < floor {
+			t.Fatalf("user %d: core has %d listeners, below the floor, though a qualifying artist was played", l.User, got)
+		}
+	}
+	if rawLoners < len(ls)/4 {
+		t.Errorf("only %d of %d unfloored cores are rare artists; the floor was supposed to fix a common problem", rawLoners, len(ls))
 	}
 }
