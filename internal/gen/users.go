@@ -1,6 +1,7 @@
 package gen
 
 import (
+	"math"
 	"math/rand/v2"
 )
 
@@ -8,6 +9,8 @@ const (
 	heavyShare     = 0.01 // fraction of users who are heavy listeners
 	heavyWeight    = 40   // a heavy listener plays this many times the average
 	multiTasteRate = 0.10
+	// Play counts are heavy-tailed: most listeners are light, a few play a lot.
+	activitySigma = 1.0
 )
 
 // User is a synthetic listener. Age is kept so the 18+ rule for Audio Twin
@@ -21,13 +24,7 @@ type User struct {
 
 	offsetMin int
 	groupIdx  []int
-}
-
-func (u *User) weight() float64 {
-	if u.Heavy {
-		return heavyWeight
-	}
-	return 1
+	weight    float64 // share of all plays, relative to other users
 }
 
 var groupsByCountry = func() map[string][]int {
@@ -52,6 +49,10 @@ func newUser(seed uint64, id uint32) User {
 		Age:       min(max(int(r.NormFloat64()*9+27), 13), 75),
 		Heavy:     r.Float64() < heavyShare,
 		offsetMin: c.offsetMin,
+	}
+	u.weight = math.Exp(r.NormFloat64() * activitySigma)
+	if u.Heavy {
+		u.weight *= heavyWeight
 	}
 	u.groupIdx = []int{mainTaste(r, c.code)}
 	if r.Float64() < multiTasteRate {

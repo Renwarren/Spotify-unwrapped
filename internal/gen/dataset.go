@@ -12,18 +12,22 @@ import (
 
 const (
 	// The window runs past November 15 so the Wrapped cutoff has plays to exclude.
-	windowDays   = 365
-	skipRate     = 0.2
-	globalShare  = 0.30
-	exploreShare = 0.05
+	windowDays = 365
+
+	globalShare  = 0.30 // of newly discovered artists, from the mainstream pool
+	exploreShare = 0.05 // of newly discovered artists, from anywhere
+
+	newArtistRate   = 0.33 // a play discovers an artist the user has not played yet
+	replayTrackRate = 0.50 // a replayed artist comes back with the same track
+	repeatTrackRate = 0.065 // the previous track plays again straight away
+	sameArtistRate  = 0.12 // the next track is by the previous artist
+
+	fullListenRate = 0.526
+	partialRate    = 0.205
+	skipMeanMs     = 9000
 )
 
 var windowStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-
-// hourCDF peaks in the evening, in the listener's local time.
-var hourCDF = newCDF(24, func(h int) float64 {
-	return [24]float64{2, 1, 1, 1, 1, 1, 2, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 8, 9, 10, 10, 9, 6, 4}[h]
-})
 
 type Config struct {
 	Seed    uint64
@@ -34,7 +38,7 @@ type Config struct {
 
 func (c *Config) validate() error {
 	if c.Artists == 0 {
-		c.Artists = min(max(c.Users/20, 1000), 500_000)
+		c.Artists = min(max(c.Plays/20, 1000), 2_000_000)
 	}
 	switch {
 	case c.Users < 1:
@@ -63,7 +67,7 @@ func New(cfg Config) (*Dataset, error) {
 	d := &Dataset{cfg: cfg, world: newWorld(cfg.Artists), users: make([]User, cfg.Users)}
 	for i := range d.users {
 		d.users[i] = newUser(cfg.Seed, uint32(i))
-		d.totalWeight += d.users[i].weight()
+		d.totalWeight += d.users[i].weight
 	}
 	return d, nil
 }
@@ -89,29 +93,53 @@ func (d *Dataset) Events() iter.Seq[Event] {
 
 func (d *Dataset) userEvents(u *User, buf []Event) []Event {
 	r := rand.New(rand.NewPCG(d.cfg.Seed, uint64(u.ID)))
-	share := float64(d.cfg.Plays) * u.weight() / d.totalWeight
-	for range max(1, int(math.Round(share))) {
-		buf = append(buf, d.event(r, u))
+	total := max(1, int(math.Round(float64(d.cfg.Plays)*u.weight/d.totalWeight)))
+	for _, s := range planSessions(r, u, total) {
+		buf = d.playSession(r, u, s, buf)
 	}
+	// Sessions can overlap when a long one runs into the next on the same day.
 	slices.SortFunc(buf, func(a, b Event) int { return cmp.Compare(a.Time, b.Time) })
 	return buf
 }
 
-func (d *Dataset) event(r *rand.Rand, u *User) Event {
-	artist := d.artist(r, u)
-	// Squaring the draw favours an artist's first tracks, so each has hits.
-	x := r.Float64()
-	track := d.world.trackStart[artist] + uint32(float64(d.world.trackCount(artist))*x*x)
-	return Event{
-		User:     u.ID,
-		Time:     d.timestamp(r, u),
-		Artist:   artist,
-		Track:    track,
-		MsPlayed: msPlayed(r, track),
+func (d *Dataset) playSession(r *rand.Rand, u *User, s session, buf []Event) []Event {
+	clock := s.start
+	var prev *Event
+	for range s.plays {
+		e := d.next(r, u, buf, prev)
+		e.User = u.ID
+		clock += e.MsPlayed/1000 + uint32(r.IntN(3))
+		e.Time = clock
+		buf = append(buf, e)
+		prev = &buf[len(buf)-1]
 	}
+	return buf
 }
 
-func (d *Dataset) artist(r *rand.Rand, u *User) uint32 {
+// next picks what is played after prev. Replaying a random earlier play makes
+// a user's favourites pull ahead of the rest, as in real listening.
+func (d *Dataset) next(r *rand.Rand, u *User, history []Event, prev *Event) Event {
+	var artist, track uint32
+	switch x := r.Float64(); {
+	case prev != nil && x < repeatTrackRate:
+		artist, track = prev.Artist, prev.Track
+	case prev != nil && x < repeatTrackRate+sameArtistRate:
+		artist = prev.Artist
+		track = d.world.pickTrack(r, artist)
+	case len(history) > 0 && r.Float64() >= newArtistRate:
+		old := history[r.IntN(len(history))]
+		artist, track = old.Artist, old.Track
+		if r.Float64() >= replayTrackRate {
+			track = d.world.pickTrack(r, artist)
+		}
+	default:
+		artist = d.discover(r, u)
+		track = d.world.pickTrack(r, artist)
+	}
+	return Event{Artist: artist, Track: track, MsPlayed: msPlayed(r, track)}
+}
+
+func (d *Dataset) discover(r *rand.Rand, u *User) uint32 {
 	switch x := r.Float64(); {
 	case x < globalShare:
 		return d.world.pick(r, 0)
@@ -122,15 +150,16 @@ func (d *Dataset) artist(r *rand.Rand, u *User) uint32 {
 	}
 }
 
-func (d *Dataset) timestamp(r *rand.Rand, u *User) uint32 {
-	local := r.IntN(windowDays)*86400 + hourCDF.sample(r)*3600 + r.IntN(3600)
-	return uint32(windowStart + int64(local) - int64(u.offsetMin)*60)
-}
-
-// msPlayed mixes skips with full listens, so the 30-second rule has work to do.
+// msPlayed mixes full listens, partial listens and early skips, so the
+// 30-second rule has work to do.
 func msPlayed(r *rand.Rand, track uint32) uint32 {
-	if r.Float64() < skipRate {
-		return 1000 + uint32(r.IntN(29_000))
+	dur := trackDuration(track)
+	switch x := r.Float64(); {
+	case x < fullListenRate:
+		return dur - uint32(r.IntN(int(dur/20)))
+	case x < fullListenRate+partialRate:
+		return uint32(float64(dur) * (0.3 + 0.65*r.Float64()))
+	default:
+		return min(uint32(r.ExpFloat64()*skipMeanMs), dur*3/10)
 	}
-	return trackDuration(track)
 }

@@ -109,6 +109,12 @@ func (w *World) pick(r *rand.Rand, group int) uint32 {
 	return p.first + uint32(p.ranks.sample(r))
 }
 
+// pickTrack squares the draw to favour an artist's first tracks, so each has hits.
+func (w *World) pickTrack(r *rand.Rand, artist uint32) uint32 {
+	x := r.Float64()
+	return w.trackStart[artist] + uint32(float64(w.trackCount(artist))*x*x)
+}
+
 func (w *World) trackCount(artist uint32) int {
 	return int(w.trackStart[artist+1] - w.trackStart[artist])
 }
@@ -122,7 +128,13 @@ func (w *World) ArtistName(id uint32) string {
 func (w *World) TrackName(id uint32) string { return fmt.Sprintf("track %d", id) }
 
 // trackDuration is derived from the ID so a track always has the same length.
-func trackDuration(track uint32) uint32 { return 90_000 + uint32(hash(uint64(track))%240_000) }
+// Summing three uniform draws approximates a bell, giving a median near 3 minutes.
+func trackDuration(track uint32) uint32 {
+	h := hash(uint64(track))
+	sum := float64(h&0xffff) + float64(h>>16&0xffff) + float64(h>>32&0xffff)
+	z := (sum/65536 - 1.5) * 2
+	return uint32(min(max(195_000*math.Exp(0.3*z), 45_000), 480_000))
+}
 
 // hash is splitmix64: a cheap, well-mixed function of the ID alone.
 func hash(x uint64) uint64 {
