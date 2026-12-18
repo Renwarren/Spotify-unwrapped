@@ -7,22 +7,18 @@ import (
 	"fmt"
 	"io"
 	"iter"
+
+	"unwrapped/internal/model"
 )
 
 // Event is one play in compact form. Names and user attributes are resolved
 // through the Dataset, which keeps a 100M-play file at 2 GB.
-type Event struct {
-	User     uint32
-	Time     uint32 // unix seconds, UTC
-	Artist   uint32
-	Track    uint32
-	MsPlayed uint32
-}
+type Event = model.Event
 
 // eventSize is the fixed little-endian record length of plays.bin.
 const eventSize = 20
 
-func (e Event) appendTo(b []byte) []byte {
+func appendEvent(b []byte, e Event) []byte {
 	b = binary.LittleEndian.AppendUint32(b, e.User)
 	b = binary.LittleEndian.AppendUint32(b, e.Time)
 	b = binary.LittleEndian.AppendUint32(b, e.Artist)
@@ -44,7 +40,7 @@ func writeEvents(w io.Writer, events iter.Seq[Event]) error {
 	bw := bufio.NewWriter(w)
 	var buf [eventSize]byte
 	for e := range events {
-		if _, err := bw.Write(e.appendTo(buf[:0])); err != nil {
+		if _, err := bw.Write(appendEvent(buf[:0], e)); err != nil {
 			return err
 		}
 	}
