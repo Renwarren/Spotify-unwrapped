@@ -108,6 +108,22 @@ Same single process and same answers, but names become integer IDs and each user
 
 Memory drops by 40% and GC CPU by 60 times at 100M plays, and throughput no longer falls as the data grows. Wall time includes generating the plays, which is about a quarter of it, so v1's compute is faster than the table suggests. The next stage spreads the per-user work across cores.
 
+## v2: daily rollups
+
+Spotify's 2019 trick: do not reprocess raw plays at the end. Daily jobs turn each day's plays into small per-user, per-day summaries (one row per song, with streams and minutes, plus the day's total and first play). The final job after the cutoff only merges those summaries. A test holds the result to v1's reports. Run it with `go run ./cmd/bench -version v2`.
+
+20M plays for 200k users:
+
+| Step                           | Wall time | Notes                                              |
+| ------------------------------ | --------- | -------------------------------------------------- |
+| v1, everything in one pass     | 2.3 s     | the baseline to beat                               |
+| v2 daily jobs, all days summed | 3.7 s     | paid during the year, a day at a time              |
+| v2 final job                   | 1.2 s     | what is left after November 15; peak heap 247 MiB  |
+
+The final job is about twice as fast as v1, and the daily work is 3.7 s of total work spread over the year, so v2 does more work overall (4.9 s against 2.3 s) to cut the time after the deadline. The rollups are only 1.27 times smaller than the raw plays (221 MiB against 282 MiB): 14.8M plays become 11.6M song rows, because few songs repeat within one day. The saving is in when the work happens, not in how much data there is. Coarser rollups would shrink the data more, but a window edge must fall on a rollup boundary, and the daily size is what lets the cutoff move without redoing old days.
+
+Profiling the final job found that half of it went on fully sorting every user's songs to keep five. Selecting the top five instead sped up v1 by about a fifth and the final job by over a third, and stopped each report from holding on to a user's whole song list.
+
 ## Parallel designs
 
 Three ways to spread the per-user work over cores, all reading through bounded channels (so a slow stage stalls its producers instead of piling up memory) and all producing exactly v1's reports:
