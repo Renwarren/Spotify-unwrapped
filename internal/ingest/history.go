@@ -9,7 +9,7 @@ import (
 	"iter"
 	"time"
 
-	"github.com/Renwarren/spotify-unwrapped/internal/model"
+	"unwrapped/internal/model"
 )
 
 const historyGlob = "StreamingHistory_music_*.json"

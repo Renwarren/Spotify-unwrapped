@@ -6,7 +6,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/Renwarren/spotify-unwrapped/internal/model"
+	"unwrapped/internal/model"
 )
 
 const twoPlays = `[ {
