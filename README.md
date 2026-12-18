@@ -66,6 +66,14 @@ Spotify's **Download your data** tool (Account → Privacy) has two packages use
 
 The pipeline runs on my real history, and its output is compared to Spotify's Wrapped data file and my in-app Wrapped. The differences come from the 30-second rule, the November 15 cutoff, private sessions, and UTC vs. local time, and each one gets explained.
 
+## Generate synthetic data
+
+```
+go run ./cmd/gen -users 10000 -plays 1000000 -out data/small
+```
+
+Writes `users.jsonl`, `artists.jsonl` and `plays.bin` (20-byte records; `-format jsonl` for readable plays). The same `-seed` always gives the same data. On the dev laptop, 100M plays for 1M users takes about 30 seconds and 2 GB.
+
 ## References
 
 - Spotify Engineering, [Spotify Unwrapped: How we brought you a decade of data](https://engineering.atspotify.com/2020/2/spotify-unwrapped-how-we-brought-you-a-decade-of-data) (2020): Bigtable, one row per user, reusing yearly aggregates, ~25% lower cost at ~5x the data
