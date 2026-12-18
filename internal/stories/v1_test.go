@@ -1,6 +1,7 @@
 package stories
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -151,5 +152,26 @@ func sameRanking(t *testing.T, user uint32, what string, a []Ranked, b []RankedI
 		if !tied(i) && (a[i].Artist != artist || a[i].Track != track) {
 			t.Fatalf("user %d top %s #%d: v0 %q/%q, v1 %q/%q", user, what, i+1, a[i].Artist, a[i].Track, artist, track)
 		}
+	}
+}
+
+func TestTopIDsMatchesAFullSort(t *testing.T) {
+	items := []RankedID{
+		{Artist: 3, Track: 1, Streams: 2, Ms: 10},
+		{Artist: 1, Track: 2, Streams: 5, Ms: 1},
+		{Artist: 2, Track: 3, Streams: 2, Ms: 10}, // ties with the first on streams and minutes
+		{Artist: 9, Track: 4, Streams: 2, Ms: 99},
+		{Artist: 4, Track: 5, Streams: 1, Ms: 500},
+	}
+	got := topIDs(slices.Clone(items), 3)
+	want := []RankedID{items[1], items[3], items[2]}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	if got := topIDs(items, 10); len(got) != len(items) {
+		t.Errorf("asking for more than exist returned %d of %d", len(got), len(items))
+	}
+	if got := topIDs(items, 0); len(got) != 0 {
+		t.Errorf("asking for none returned %d", len(got))
 	}
 }
