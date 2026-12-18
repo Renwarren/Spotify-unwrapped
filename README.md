@@ -120,19 +120,25 @@ Three ways to spread the per-user work over cores, all reading through bounded c
 go run ./cmd/bench -version sharded -workers 1,2,4,8,12 -plays 20000000
 ```
 
-20M plays for 200k users, events generated before timing so only aggregation is measured (`-preload`, the default). Wall time, with speedup over each design's own single worker in brackets. The single-threaded v1 takes 3.8 s on the same data and v0 takes 7.8 s.
+20M plays for 200k users, events generated before timing so only aggregation is measured (`-preload`, the default). Wall time, with speedup over each design's own single worker in brackets. Single-threaded v1 takes 2.7 s on the same data and v0 takes 9.1 s. Runs on this laptop vary by about 10%.
 
-| Workers | Shared map  | Sharded maps | Partition by user |
-| ------- | ----------- | ------------ | ----------------- |
-| 1       | 4.08 s      | 4.29 s       | 4.13 s            |
-| 2       | 2.35 s (1.7x) | 2.25 s (1.9x) | 2.21 s (1.9x)  |
-| 4       | 1.90 s (2.2x) | 1.59 s (2.7x) | 1.56 s (2.6x)  |
-| 8       | 1.72 s (2.4x) | 1.08 s (4.0x) | 1.08 s (3.8x)  |
-| 12      | 2.07 s (2.0x) | 1.00 s (4.3x) | 0.96 s (4.3x)  |
+| Workers | Shared map    | Sharded maps  | Partition by user |
+| ------- | ------------- | ------------- | ----------------- |
+| 1       | 3.00 s        | 3.18 s        | 3.51 s            |
+| 2       | 2.20 s (1.4x) | 1.78 s (1.8x) | 1.74 s (2.0x)     |
+| 4       | 2.26 s (1.3x) | 1.23 s (2.6x) | 1.24 s (2.8x)     |
+| 8       | 2.20 s (1.4x) | 0.90 s (3.5x) | 0.88 s (4.0x)     |
+| 12      | 2.27 s (1.3x) | 0.82 s (3.9x) | 0.77 s (4.6x)     |
 
-The shared map stops scaling at 4 workers and gets slower at 12. The mutex profile (`-mutexprofile`) shows why: at 12 workers it records 10.5 s spent waiting for the lock inside a run of about 2 s, against 1.2 s for sharded maps. The other two reach 4.3x. This laptop has 12 threads but only 2 are fast cores (the rest are efficiency cores), so a speedup near 12x was never possible.
+The shared map is stuck at 1.3x from two workers on, because the lock is the bottleneck: the mutex profile (`-mutexprofile`) shows workers waiting on it for several times the length of the run. The other two reach 3.9x and 4.6x. This laptop has 12 threads but only 2 are fast cores, so a speedup near 12x was never possible. Sharded and partitioned are close because user IDs spread evenly over 256 shards. Heavy listeners and popular artists are the hot keys that should separate them, which the top-fan stage will test.
 
-Sharded and partitioned are equal here because user IDs spread evenly over 256 shards. Heavy listeners and popular artists are the hot keys that should separate them, and that is next.
+### Profiling
+
+The first CPU profile (`-cpuprofile`) showed `BuildReport` taking about 80% of the aggregation, nearly all of it in three sorts of every user's events (by artist, by track, by time). Giving each day its own slot in an array removed the time sort, and deriving artist totals from the much smaller song list removed the artist sort. A micro-benchmark of one user (`go test -bench BuildReport ./internal/stories`) went from 22 to 13 microseconds at 100 plays, 309 to 149 at 1,000 plays, and 7.0 to 3.2 milliseconds at 18,000 plays. Single-threaded v1 dropped from 3.8 s to 2.7 s on the 20M-play run. The shared map's scaling got worse, not better, because the lock is now a larger share of the run: Amdahl's law.
+
+### False sharing
+
+`go test -bench Counters ./internal/falseshare` has eight goroutines each increment their own counter. With the counters packed side by side in a slice the run takes 1.15 s; with each counter padded to its own 64-byte cache line it takes 0.04 s, 27 times faster, though no two goroutines touch the same variable. The pipelines avoid this by keeping counters local to each goroutine and merging them once at the end.
 
 ## Checking against a real export
 
