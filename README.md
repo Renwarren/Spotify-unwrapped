@@ -124,6 +124,41 @@ The final job is about twice as fast as v1, and the daily work is 3.7 s of total
 
 Profiling the final job found that half of it went on fully sorting every user's songs to keep five. Selecting the top five instead sped up v1 by about a fifth and the final job by over a third, and stopped each report from holding on to a user's whole song list.
 
+## Extrapolating to Spotify's scale
+
+Everything above ran on one laptop. To ask what it would take for 788 million people, `internal/project` multiplies the costs measured here by Spotify's volumes. Each stage's measured cost per play, per listener-artist entry or per listener is a constant in the code, with a comment naming the README measurement it came from. Most stages scale linearly with the data, so the arithmetic is simple. Four do not, and the model says so: exact nearest-twin search grows with the square of the listeners, the factorisation has a cost per row as well as per pair, graph search grows with the log of the data, and the in-memory aggregator's memory grows with every play.
+
+```
+go run ./cmd/project -nodes 1000 -cores 16 -efficiency 0.5 -price 0.04
+```
+
+The inputs that are Spotify's: 788M monthly users, and 342M people who had opened their Wrapped by December 18 (both from above). The ones that are estimates, and worth arguing with: **4 billion plays a day** (the commonly cited figure, which I could not verify; the newsroom's record day was over 11 billion), the share of users who are eligible (anywhere from the 342M who had opened to about 80% of users), 10 million artists, 41 distinct artists per eligible listener (the generated data's average; the real export in this repository has 705 for a heavy listener), and $0.04 a core-hour. The window is 319 days, January 1 to November 15.
+
+The central scenario: 4B plays a day, so 1.28 trillion plays in the window, and 470M eligible listeners (60% of monthly users):
+
+| Stage                                   | Core-hours | Moved in a pass | Held     |
+| --------------------------------------- | ---------- | --------------- | -------- |
+| decode the plays from JSON              | 453        | -               | -        |
+| aggregate every play per user (v1)      | 62         | 16.6 TB         | 57.5 TB  |
+| daily rollups plus final merge (v2)     | 87         | 16.6 TB         | 14.8 TB  |
+| top-fan ranking                         | 22         | 2.3 TB          | 2.3 TB   |
+| top genres (sort-merge-bucket join)     | 64         | 2.3 TB          | -        |
+| distinct counts, HyperLogLog            | 5.5        | -               | kilobytes |
+| listener vectors (implicit ALS)         | 608        | -               | 0.12 TB  |
+| nearest twin, graph index               | 468        | -               | 0.16 TB  |
+| nearest twin, **exact search**          | **5,170,000** | -            | -        |
+
+What it says:
+
+- **The exact twin search cannot be done.** Comparing every adult with every other costs 5.2 million core-hours, 27 days on 16,000 cores, against 468 core-hours for a graph index: 11,000 times less. The floor scenario needs 2.7 million and the heavy one 9.3 million. This is the strongest result here, and it is why Spotify needs an index or the artist-pair bucketing.
+- **Memory decides the design before CPU does.** The in-memory aggregator would have to hold 57 TB of events at once (158 TB in the heavy scenario), roughly 900 machines of 64 GB with nothing else running. The daily rollups are 15 TB (41 TB) and can sit in a store like Bigtable, and after the cutoff only their merge is left. That is Spotify's 2019 design, and here is the reason for it.
+- **A counting pass moves 17 TB.** Partitioning every counted play by user once is 17 TB over the network (46 TB heavy), and the top-fan and genre shuffles add 2.3 TB each. Spreading hot artists matters at this size, as the skew results show.
+- **An exact distinct count would hold 31 TB.** The HyperLogLog sketches hold kilobytes and cost 5 core-hours.
+- **Reading the logs is the biggest cheap stage.** Decoding the JSON takes 453 core-hours, 7 times the whole aggregation, and 174 TB of it would be read. A binary format would cost less per play. I measured it so the other rates would not start from already-decoded data.
+- **The compute is cheap.** Leaving out the exact search, all stages together are about 1,800 core-hours, $0.15 per million eligible users at $0.04 a core-hour (1,500 to 3,400 core-hours across the three scenarios).
+
+That last number is a lower bound, and it should not be trusted as a cost. Every rate was measured on data already in memory on one machine. It leaves out reading and writing storage, serialisation, the network, replication, retries, stragglers and skew, which in a real pipeline usually cost far more than the arithmetic. Spotify also computes many more stories than these, and generates and checks the text of its reports. What the projection is good for is the ratios and the shapes: which stages are linear, which blow up, how much has to be held and moved, and why a design that works at 100 million plays on a laptop cannot simply be run bigger.
+
 ## Audio Twin, method A
 
 Spotify's [newsroom post](https://newsroom.spotify.com/2026-12-02/wrapped-audio-twin/) and [interview](https://spotifyselects.substack.com/p/how-spotify-wrapped-helped-listeners) say only this: look at "an artist that's core to your usual sound and one that's most distinct from your regular rotation", and match you with a listener in another country who shares that combination, 18 and over only. Neither says how either artist is chosen, what happens when nobody shares your pair, or whether matches are mutual. So `internal/twin` makes those choices explicit and compares them:
