@@ -253,3 +253,23 @@ func TestSuperfansOfANicheArtistFindEachOther(t *testing.T) {
 		t.Errorf("%d of %d superfans were matched with a fellow fan of the same artist, want at least 70%%", withFanTwin, fans)
 	}
 }
+
+func TestSpreadByHand(t *testing.T) {
+	// Of 200 listeners, 3 picked listener 7 and one each picked 8 and 9.
+	twins := []Twin{{User: 1, Twin: 7}, {User: 2, Twin: 7}, {User: 3, Twin: 7}, {User: 4, Twin: 8}, {User: 5, Twin: 9}}
+	s := SpreadOf(200, twins)
+
+	if s.MostChosen != 3 {
+		t.Errorf("most chosen = %d, want 3", s.MostChosen)
+	}
+	if want := 1 - 3.0/200; s.NeverChosen != want {
+		t.Errorf("never chosen = %v, want %v", s.NeverChosen, want)
+	}
+	// The top 1% of 200 listeners is 2 listeners: 3 + 1 of the 5 choices.
+	if s.Top1PctShare != 0.8 {
+		t.Errorf("top 1%% share = %v, want 0.8", s.Top1PctShare)
+	}
+	if got := SpreadOf(10, nil); got.MostChosen != 0 || got.NeverChosen != 1 {
+		t.Errorf("no twins: %+v", got)
+	}
+}
