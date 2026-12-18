@@ -32,3 +32,12 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Local data: real exports and generated datasets
+spotify_data/
+data/
+
+# Python
+.venv/
+__pycache__/
+roadmap.md
