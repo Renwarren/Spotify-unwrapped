@@ -1,4 +1,4 @@
-.PHONY: build vet lint test test-race bench py-sync
+.PHONY: build vet lint test test-race bench py-sync py-test
 
 build:
 	go build ./...
@@ -20,4 +20,7 @@ bench:
 	go test -run '^$$' -bench . -benchmem ./...
 
 py-sync:
-	uv sync --locked --project python/twin-ann
+	uv sync --locked --project python/twin-ann
+
+py-test:
+	cd python/twin-ann && uv run pytest -q

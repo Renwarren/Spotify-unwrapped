@@ -26,4 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --locked --project python/twin-ann
+      - run: uv sync --locked
+        working-directory: python/twin-ann
+      - run: uv run pytest -q
+        working-directory: python/twin-ann
