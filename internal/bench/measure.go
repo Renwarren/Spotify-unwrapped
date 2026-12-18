@@ -69,7 +69,9 @@ type gcStats struct {
 	cpuSeconds float64
 }
 
-// readGC uses runtime/metrics because MemStats no longer reports GC time.
+// readGC reads GC cycles and CPU from runtime/metrics. The pause figures in
+// MemStats, debug.ReadGCStats and the pause histogram all read zero on the
+// dev machine even though GODEBUG=gctrace=1 shows pauses, so they are unused.
 func readGC() gcStats {
 	samples := []metrics.Sample{{Name: metricGCCycles}, {Name: metricGCCPU}}
 	metrics.Read(samples)
