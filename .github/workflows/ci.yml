@@ -26,6 +26,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        with:
+          # Annoy compiles with -march=native, so a cached wheel from another runner's CPU can crash here.
+          enable-cache: false
       - run: uv sync --locked
         working-directory: python/twin-ann
       - run: uv run pytest -q
