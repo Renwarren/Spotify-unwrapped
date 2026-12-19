@@ -16,8 +16,11 @@ import (
 )
 
 // Rates are costs measured on the development laptop (12 threads, 15.7 GB).
-// Each comment names the measurement in the README it comes from. CPU costs
-// are in core-seconds, which assume the laptop's 12 threads are all busy.
+// Each comment names the measurement in the README it comes from. CPU costs are
+// in core-seconds, measured with one worker. Dividing a 12-worker wall time by 12
+// instead would count all twelve threads as whole cores, but they deliver only
+// about 4 to 5 times one (cmd/scaling), so it would overstate the cost 2 to 3
+// times. The graph index's build rate is the one still taken that way.
 type Rates struct {
 	// Decoding the export's JSON with encoding/json/v2 on one core: 782,000 plays
 	// a second, 107 MB/s, so 136 bytes a play (BenchmarkPlays in internal/ingest).
@@ -40,27 +43,29 @@ type Rates struct {
 	RollupFinalCoreSecPerBillionPlays float64
 	RollupBytesPerPlay                float64 // 221 MiB for 20M plays
 
-	// Top fans: 2.27M listener-artist entries from 20M plays; ranking took
-	// 101 ms on 12 workers.
+	// Top fans: 2.27M listener-artist entries from 20M plays; ranking took 769 ms
+	// on one worker (splitting only the hot artists).
 	EntriesPerPlay         float64
 	EntryBytes             float64
 	FansCoreSecPerMEntries float64
 
-	// Sort-merge-bucket genre join: 56 ms to lay out plus 244 ms, on 12 workers.
+	// Sort-merge-bucket genre join: 283 ms to lay out plus 1,145 ms, on one worker.
 	GenreJoinCoreSecPerMEntries float64
 
-	// Distinct counting over 100M plays: HyperLogLog took 129 ms on 12 workers;
-	// the exact set held 2.3 GiB.
+	// Distinct counting: HyperLogLog took 98 ms on one worker for 20M plays; the
+	// exact set held 2.3 GiB per 100M plays.
 	SketchCoreSecPerBillionPlays float64
 	ExactSetBytesPerPlay         float64
 
-	// Implicit ALS: 64 factors, 8 rounds took 26 s on 12 threads for 1.12M pairs,
-	// 27k listeners and 189k artists, about 2.3e11 floating point operations.
+	// Implicit ALS: 64 factors, 8 rounds took 117.7 s on one worker (28.9 s on 12)
+	// for 1.12M pairs, 27k listeners and 189k artists, about 2.3e11 floating point
+	// operations.
 	ALSFlopsPerCoreSec float64
 	ALSFactors         float64
 	ALSIterations      float64
 
-	// Exact nearest twin: 23k adults compared against each other in 5.3 s on 12 threads.
+	// Exact nearest twin: 23k adults compared against each other in 24.1 s on one
+	// worker (5.1 s on 12).
 	ExactCoreSecPerPair float64
 	// The same search as a blocked matrix product on one thread (numpy, python -m
 	// twin_ann.blas_rate): 23,081 random 64-dimensional vectors, three runs at
@@ -92,18 +97,18 @@ func Measured() Rates {
 
 		EntriesPerPlay:         2.27 / 20,
 		EntryBytes:             16,
-		FansCoreSecPerMEntries: 0.101 * 12 / 2.27,
+		FansCoreSecPerMEntries: 0.769 / 2.27,
 
-		GenreJoinCoreSecPerMEntries: (0.056 + 0.244) * 12 / 2.27,
+		GenreJoinCoreSecPerMEntries: (0.283 + 1.145) / 2.27,
 
-		SketchCoreSecPerBillionPlays: 0.129 * 12 / 100e6 * 1e9,
+		SketchCoreSecPerBillionPlays: 0.098 / 20e6 * 1e9,
 		ExactSetBytesPerPlay:         2.3 * (1 << 30) / 100e6,
 
-		ALSFlopsPerCoreSec: 2.3e11 / (26 * 12),
+		ALSFlopsPerCoreSec: 2.3e11 / 117.7,
 		ALSFactors:         64,
 		ALSIterations:      8,
 
-		ExactCoreSecPerPair:     5.3 * 12 / (23081.0 * 23081.0),
+		ExactCoreSecPerPair:     24.08 / (23081.0 * 23081.0),
 		ExactBLASCoreSecPerPair: 3.4e-9,
 
 		ANNBuildCoreSecPerAdult: 184 * 12 / 840e3,
@@ -167,8 +172,11 @@ type Stage struct {
 	MovedTB     float64 // bytes that cross between workers
 	HeldTB      float64 // what has to be held in memory or stored
 	MemoryBound bool    // must hold its data in RAM, so runs on memory-optimised machines
-	Note        string
-	Calc        string // the arithmetic with the numbers in, to check by hand
+	// AfterCutoffShare is the part of the stage's work that cannot start before the
+	// window closes. It is below 1 only for the daily rollups.
+	AfterCutoffShare float64
+	Note             string
+	Calc             string // the arithmetic with the numbers in, to check by hand
 }
 
 const (
@@ -203,7 +211,7 @@ func Project(s Scenario, r Rates) []Stage {
 	annCore := (adults*r.ANNBuildCoreSecPerAdult + adults*r.ANNQueryCoreSec) * annScale
 	finalOnly := billions * r.RollupFinalCoreSecPerBillionPlays / hour
 
-	return []Stage{
+	stages := []Stage{
 		{
 			Key: KeyDecode, Name: "decode the plays from JSON",
 			CoreHours: billions * r.DecodeCoreSecPerBillionPlays / hour,
@@ -284,6 +292,16 @@ func Project(s Scenario, r Rates) []Stage {
 				adults, r.ANNBuildCoreSecPerAdult, r.ANNQueryCoreSec, annScale, annCore, annCore/hour),
 		},
 	}
+
+	for i := range stages {
+		stages[i].AfterCutoffShare = 1
+		if stages[i].Key == KeyAggregateRoll {
+			// The final merge, plus the last day's share of the daily jobs.
+			final := r.RollupFinalCoreSecPerBillionPlays
+			stages[i].AfterCutoffShare = (final + r.RollupDailyCoreSecPerBillionPlays/WindowDays) / rollRate
+		}
+	}
+	return stages
 }
 
 // Pick returns the stage with the key, or the zero Stage.
@@ -312,14 +330,3 @@ func Pipeline(stages []Stage, aggregateKey, twinKey string) []Stage {
 
 func hoursNote(h float64) string { return fmt.Sprintf("%.3g core-hours", h) }
 func tbNote(v float64) string    { return fmt.Sprintf("%.3g TB", v) }
-
-// Cluster is the machines the work is spread over.
-type Cluster struct {
-	Nodes, CoresPerNode int
-	Efficiency          float64 // the share of each core's time that is useful work
-}
-
-// Wall is how long a stage takes on the cluster, in seconds.
-func (c Cluster) Wall(core float64) float64 {
-	return core * hour / (float64(c.Nodes*c.CoresPerNode) * c.Efficiency)
-}
