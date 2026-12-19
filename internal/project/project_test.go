@@ -71,15 +71,11 @@ func TestRollupsMoveTheWorkAheadOfTheDeadline(t *testing.T) {
 	}
 }
 
-func TestWallTimeAndCostByHand(t *testing.T) {
+func TestWallTimeByHand(t *testing.T) {
 	c := Cluster{Nodes: 100, CoresPerNode: 10, Efficiency: 0.5}
 	// 5,000 core-hours over 500 useful cores is 10 hours.
 	if got := c.Wall(5000); math.Abs(got-10*3600) > 1e-6 {
 		t.Errorf("wall = %v s, want 36000", got)
-	}
-	// 2,000 core-hours at $0.05 for 4 million users is $25 per million.
-	if got := CostPerMillionUsers(2000, 4e6, 0.05); math.Abs(got-25) > 1e-9 {
-		t.Errorf("cost = %v, want 25", got)
 	}
 }
 

@@ -62,6 +62,11 @@ type Rates struct {
 
 	// Exact nearest twin: 23k adults compared against each other in 5.3 s on 12 threads.
 	ExactCoreSecPerPair float64
+	// The same search as a blocked matrix product on one thread (numpy, python -m
+	// twin_ann.blas_rate): 23,081 random 64-dimensional vectors, three runs at
+	// 3.32, 3.47 and 3.40e-9 core-seconds per pair. The Go loop above is scalar, so
+	// this is the fair cost of doing the search exactly.
+	ExactBLASCoreSecPerPair float64
 
 	// Voyager at 840k adults: 184 s to build, 0.31 ms a query, 324 MiB.
 	ANNBuildCoreSecPerAdult float64
@@ -98,7 +103,8 @@ func Measured() Rates {
 		ALSFactors:         64,
 		ALSIterations:      8,
 
-		ExactCoreSecPerPair: 5.3 * 12 / (23081.0 * 23081.0),
+		ExactCoreSecPerPair:     5.3 * 12 / (23081.0 * 23081.0),
+		ExactBLASCoreSecPerPair: 3.4e-9,
 
 		ANNBuildCoreSecPerAdult: 184 * 12 / 840e3,
 		ANNQueryCoreSec:         0.31e-3,
@@ -107,15 +113,28 @@ func Measured() Rates {
 	}
 }
 
+// WindowDays is January 1 to November 15, 2026.
+const WindowDays = 319
+
 // Scenario is Spotify's volumes. Everything here is an input to argue with.
 type Scenario struct {
 	Name           string
 	StreamsPerDay  float64 // plays of 30 seconds or more, which is what Spotify counts
-	WindowDays     float64 // January 1 to November 15
+	WindowDays     float64
 	EligibleUsers  float64
 	AdultShare     float64 // of eligible users, those 18 or over
 	Artists        float64 // catalogue size
 	ArtistsPerUser float64 // distinct artists per eligible listener
+}
+
+// FromMAU builds a scenario from monthly users, the one volume Spotify publishes.
+// streamsPerMAUPerDay is the share of monthly users who listen on a given day
+// times the streams each of them plays, so 10 can be 40% of users at 25 streams.
+func FromMAU(name string, mau, streamsPerMAUPerDay, eligibleShare float64) Scenario {
+	return Scenario{
+		Name: name, StreamsPerDay: mau * streamsPerMAUPerDay, WindowDays: WindowDays,
+		EligibleUsers: mau * eligibleShare, AdultShare: 0.84, Artists: 10e6, ArtistsPerUser: 41,
+	}
 }
 
 // Streams is the plays of 30 seconds or more inside the Wrapped window.
@@ -125,19 +144,46 @@ func (s Scenario) Streams() float64 { return s.StreamsPerDay * s.WindowDays }
 // to be read and decoded before the short ones are dropped.
 func (s Scenario) Plays(r Rates) float64 { return s.Streams() / r.StreamShare }
 
+// Stage keys. Aggregation and the twin search each have alternatives, of which a
+// real pipeline runs one.
+const (
+	KeyDecode         = "decode"
+	KeyAggregateRAM   = "aggregate-memory"
+	KeyAggregateRoll  = "aggregate-rollup"
+	KeyFans           = "fans"
+	KeyGenres         = "genres"
+	KeySketch         = "distinct"
+	KeyVectors        = "vectors"
+	KeyTwinExactLoop  = "twin-exact-go"
+	KeyTwinExactBLAS  = "twin-exact-blas"
+	KeyTwinGraphIndex = "twin-graph"
+)
+
 // Stage is the cost of one step of the pipeline at a scenario's scale.
 type Stage struct {
-	Name      string
-	CoreHours float64
-	MovedTB   float64 // bytes that cross between workers
-	HeldTB    float64 // what has to be held in memory or stored
-	Note      string
+	Key         string
+	Name        string
+	CoreHours   float64
+	MovedTB     float64 // bytes that cross between workers
+	HeldTB      float64 // what has to be held in memory or stored
+	MemoryBound bool    // must hold its data in RAM, so runs on memory-optimised machines
+	Note        string
+	Calc        string // the arithmetic with the numbers in, to check by hand
 }
 
 const (
 	tb   = 1e12
 	hour = 3600.0
 )
+
+// perUnit spells out n units at a cost of rate core-seconds each.
+func perUnit(n float64, unit string, rate float64) string {
+	return fmt.Sprintf("%.4g %s x %.4g core-s = %.4g core-s; / 3600 = %.4g core-h", n, unit, rate, n*rate, n*rate/hour)
+}
+
+func bytesCalc(what string, n, bytesEach float64) string {
+	return fmt.Sprintf("%s: %.4g x %.4g B = %.4g TB", what, n, bytesEach, n*bytesEach/tb)
+}
 
 // Project prices every stage.
 func Project(s Scenario, r Rates) []Stage {
@@ -146,73 +192,122 @@ func Project(s Scenario, r Rates) []Stage {
 	entries := s.EligibleUsers * s.ArtistsPerUser
 	adults := s.EligibleUsers * s.AdultShare
 	billions := plays / 1e9
+	mEntries := plays * r.EntriesPerPlay / 1e6
 
 	alsFlops := r.ALSIterations * (2*entries*r.ALSFactors*r.ALSFactors +
 		(s.EligibleUsers+s.Artists)*(math.Pow(r.ALSFactors, 3)/3+r.ALSFactors*r.ALSFactors))
 	// Graph search costs a little more per operation as the graph grows.
 	annScale := math.Log(adults) / math.Log(r.ANNMeasuredAdults)
 	exactPairs := adults * adults
+	rollRate := r.RollupDailyCoreSecPerBillionPlays + r.RollupFinalCoreSecPerBillionPlays
+	annCore := (adults*r.ANNBuildCoreSecPerAdult + adults*r.ANNQueryCoreSec) * annScale
+	finalOnly := billions * r.RollupFinalCoreSecPerBillionPlays / hour
 
 	return []Stage{
 		{
-			Name:      "decode the plays from JSON",
+			Key: KeyDecode, Name: "decode the plays from JSON",
 			CoreHours: billions * r.DecodeCoreSecPerBillionPlays / hour,
 			Note:      "reads " + tbNote(plays*r.JSONBytesPerPlay/tb) + " of JSON; a binary format would cost less per play",
+			Calc: perUnit(billions, "billion plays", r.DecodeCoreSecPerBillionPlays) + "; " +
+				bytesCalc("read", plays, r.JSONBytesPerPlay),
 		},
 		{
-			Name:      "aggregate every play per user (v1/sharded)",
-			CoreHours: billions * r.AggregateCoreSecPerBillionPlays / hour,
-			MovedTB:   counted * r.EventBytes / tb,
-			HeldTB:    plays * r.AggregateMemoryBytesPerPlay / tb,
-			Note:      "all plays held in memory at once",
+			Key: KeyAggregateRAM, Name: "aggregate every play per user (v1/sharded)",
+			CoreHours:   billions * r.AggregateCoreSecPerBillionPlays / hour,
+			MovedTB:     counted * r.EventBytes / tb,
+			HeldTB:      plays * r.AggregateMemoryBytesPerPlay / tb,
+			MemoryBound: true,
+			Note:        "all plays held in memory at once",
+			Calc: perUnit(billions, "billion plays", r.AggregateCoreSecPerBillionPlays) + "; " +
+				bytesCalc("moved", counted, r.EventBytes) + "; " + bytesCalc("held", plays, r.AggregateMemoryBytesPerPlay),
 		},
 		{
-			Name:      "daily rollups plus final merge (v2)",
-			CoreHours: billions * (r.RollupDailyCoreSecPerBillionPlays + r.RollupFinalCoreSecPerBillionPlays) / hour,
+			Key: KeyAggregateRoll, Name: "daily rollups plus final merge (v2)",
+			CoreHours: billions * rollRate / hour,
 			MovedTB:   counted * r.EventBytes / tb,
 			HeldTB:    plays * r.RollupBytesPerPlay / tb,
-			Note:      "after the cutoff only the final merge is left: " + hoursNote(billions*r.RollupFinalCoreSecPerBillionPlays/hour),
+			Note:      "after the cutoff only the final merge is left: " + hoursNote(finalOnly),
+			Calc: perUnit(billions, "billion plays", rollRate) + "; " +
+				bytesCalc("moved", counted, r.EventBytes) + "; " + bytesCalc("held", plays, r.RollupBytesPerPlay),
 		},
 		{
-			Name:      "top-fan ranking",
-			CoreHours: plays * r.EntriesPerPlay / 1e6 * r.FansCoreSecPerMEntries / hour,
+			Key: KeyFans, Name: "top-fan ranking",
+			CoreHours: mEntries * r.FansCoreSecPerMEntries / hour,
 			MovedTB:   plays * r.EntriesPerPlay * r.EntryBytes / tb,
 			HeldTB:    plays * r.EntriesPerPlay * r.EntryBytes / tb,
 			Note:      "needs hot artists split across workers",
+			Calc: perUnit(mEntries, "M entries", r.FansCoreSecPerMEntries) + "; " +
+				bytesCalc("moved and held", plays*r.EntriesPerPlay, r.EntryBytes),
 		},
 		{
-			Name:      "top genres (sort-merge-bucket join)",
-			CoreHours: plays * r.EntriesPerPlay / 1e6 * r.GenreJoinCoreSecPerMEntries / hour,
+			Key: KeyGenres, Name: "top genres (sort-merge-bucket join)",
+			CoreHours: mEntries * r.GenreJoinCoreSecPerMEntries / hour,
 			MovedTB:   plays * r.EntriesPerPlay * r.EntryBytes / tb,
-			HeldTB:    0,
 			Note:      "catalogue is tiny against the listening it joins",
+			Calc: perUnit(mEntries, "M entries", r.GenreJoinCoreSecPerMEntries) + "; " +
+				bytesCalc("moved", plays*r.EntriesPerPlay, r.EntryBytes),
 		},
 		{
-			Name:      "distinct counts, HyperLogLog",
+			Key: KeySketch, Name: "distinct counts, HyperLogLog",
 			CoreHours: billions * r.SketchCoreSecPerBillionPlays / hour,
-			MovedTB:   0,
-			HeldTB:    0,
 			Note:      "kilobytes per counter; an exact set would hold " + tbNote(plays*r.ExactSetBytesPerPlay/tb),
+			Calc: perUnit(billions, "billion plays", r.SketchCoreSecPerBillionPlays) + "; " +
+				bytesCalc("an exact set would hold", plays, r.ExactSetBytesPerPlay),
 		},
 		{
-			Name:      "listener vectors (implicit ALS)",
+			Key: KeyVectors, Name: "listener vectors (implicit ALS)",
 			CoreHours: alsFlops / r.ALSFlopsPerCoreSec / hour,
-			MovedTB:   0,
 			HeldTB:    (s.EligibleUsers + s.Artists) * r.ALSFactors * 4 / tb,
 			Note:      "vectors only; the listener-artist matrix is another " + tbNote(entries*8/tb),
+			Calc: fmt.Sprintf("%.0f rounds x (2 x %.4g entries x %.0f^2 + %.4g rows x (%.0f^3/3 + %.0f^2)) = %.4g flops; / %.4g flops per core-s / 3600 = %.4g core-h",
+				r.ALSIterations, entries, r.ALSFactors, s.EligibleUsers+s.Artists, r.ALSFactors, r.ALSFactors,
+				alsFlops, r.ALSFlopsPerCoreSec, alsFlops/r.ALSFlopsPerCoreSec/hour),
 		},
 		{
-			Name:      "nearest twin, exact search",
+			Key: KeyTwinExactLoop, Name: "nearest twin, exact search (Go loop)",
 			CoreHours: exactPairs * r.ExactCoreSecPerPair / hour,
 			Note:      "grows with the square of the listeners",
+			Calc:      perUnit(exactPairs, "adult pairs", r.ExactCoreSecPerPair),
 		},
 		{
-			Name:      "nearest twin, graph index",
-			CoreHours: (adults*r.ANNBuildCoreSecPerAdult + adults*r.ANNQueryCoreSec) * annScale / hour,
+			Key: KeyTwinExactBLAS, Name: "nearest twin, exact search (matrix product)",
+			CoreHours: exactPairs * r.ExactBLASCoreSecPerPair / hour,
+			Note:      "the same search at BLAS speed; still the square of the listeners",
+			Calc:      perUnit(exactPairs, "adult pairs", r.ExactBLASCoreSecPerPair),
+		},
+		{
+			Key: KeyTwinGraphIndex, Name: "nearest twin, graph index",
+			CoreHours: annCore / hour,
 			HeldTB:    adults * r.ANNBytesPerAdult / tb,
 			Note:      "build plus one query per adult",
+			Calc: fmt.Sprintf("%.4g adults x (%.4g build + %.4g query) core-s x log scale %.3f = %.4g core-s; / 3600 = %.4g core-h",
+				adults, r.ANNBuildCoreSecPerAdult, r.ANNQueryCoreSec, annScale, annCore, annCore/hour),
 		},
 	}
+}
+
+// Pick returns the stage with the key, or the zero Stage.
+func Pick(stages []Stage, key string) Stage {
+	for _, st := range stages {
+		if st.Key == key {
+			return st
+		}
+	}
+	return Stage{}
+}
+
+// Pipeline is the stages one design runs: the decode, one way of aggregating,
+// the fans, genres, sketches and vectors, and, if twinKey is not empty, one twin search.
+func Pipeline(stages []Stage, aggregateKey, twinKey string) []Stage {
+	keys := []string{KeyDecode, aggregateKey, KeyFans, KeyGenres, KeySketch, KeyVectors}
+	if twinKey != "" {
+		keys = append(keys, twinKey)
+	}
+	out := make([]Stage, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, Pick(stages, k))
+	}
+	return out
 }
 
 func hoursNote(h float64) string { return fmt.Sprintf("%.3g core-hours", h) }
@@ -227,10 +322,4 @@ type Cluster struct {
 // Wall is how long a stage takes on the cluster, in seconds.
 func (c Cluster) Wall(core float64) float64 {
 	return core * hour / (float64(c.Nodes*c.CoresPerNode) * c.Efficiency)
-}
-
-// CostPerMillionUsers is the compute cost, in dollars, for each million eligible
-// users, at a price per core-hour. The price is an assumption, not a Spotify figure.
-func CostPerMillionUsers(coreHours, eligibleUsers, dollarsPerCoreHour float64) float64 {
-	return coreHours * dollarsPerCoreHour / (eligibleUsers / 1e6)
 }
