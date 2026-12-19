@@ -126,38 +126,83 @@ Profiling the final job found that half of it went on fully sorting every user's
 
 ## Extrapolating to Spotify's scale
 
-Everything above ran on one laptop. To ask what it would take for 788 million people, `internal/project` multiplies the costs measured here by Spotify's volumes. Each stage's measured cost per play, per listener-artist entry or per listener is a constant in the code, with a comment naming the README measurement it came from. Most stages scale linearly with the data, so the arithmetic is simple. Four do not, and the model says so: exact nearest-twin search grows with the square of the listeners, the factorisation has a cost per row as well as per pair, graph search grows with the log of the data, and the in-memory aggregator's memory grows with every play.
+Everything above ran on one laptop. To ask what it would take for 788 million people, `internal/project` multiplies the costs measured here by Spotify's volumes. Each stage's measured cost per play, per listener-artist entry or per listener is a constant in the code, with a comment naming the README measurement it came from. Most stages scale linearly with the data. Four do not, and the model says so: exact nearest-twin search grows with the square of the listeners, the factorisation has a cost per row as well as per pair, graph search grows with the log of the data, and the in-memory aggregator's memory grows with every play.
 
 ```
-go run ./cmd/project -nodes 1000 -cores 16 -efficiency 0.5 -price 0.04
+go run ./cmd/project              # the tables below
+go run ./cmd/project -explain     # every figure with its arithmetic written out
+uv run --no-project python scripts/check_projection.py   # the same numbers, recomputed without the Go code
 ```
 
-**What is Spotify's and what is a guess.** Spotify's: 788 million monthly users and the counter's 342 million opens by December 18 (both above). I found no published figure for *daily* users: Spotify reports monthly users, and 300 million-plus paying subscribers (306 million in the third quarter), which is a different count. So the model takes **streams a day** (plays of 30 seconds or more, which is what Spotify counts) as an input, and that is daily users times streams each. 4 billion a day is 300 million daily users at 13 streams each. The real export in this repository does 14.5 streams per calendar day, and 23.6 on the days it listens (about 50 minutes a day), so 4 billion looks low: at that rate 169 million daily users would be enough, and all 788 million monthly users listening like the export would be 11.4 billion a day, about the newsroom's record day (over 11 billion). The scenarios are 4, 8 (300 million daily users at 27) and 11 billion streams a day. The log also holds the skipped plays, 26% more events than streams in the real export. The other guesses: how many users are eligible (342 million to 80% of monthly users), 10 million artists, 41 distinct artists per eligible listener (the generated data's average; the real export has 705 for a heavy listener), and $0.04 a core-hour. The window is 319 days, January 1 to November 15.
+**Checking it.** `-explain` prints each stage as inputs times rate, for example `3397 billion plays x 1279 core-s = 4.344e+06 core-s; / 3600 = 1207 core-h`. `scripts/check_projection.py` recomputes every core-hour and every dollar figure below from the raw measurements in this README, and shares no code with the Go model. They agree on all of them. The Go tests also pin a hand-worked bill. A core-hour here is a laptop thread-hour (the rates were measured with 12 threads busy), which is the same unit as an AWS vCPU-hour.
 
-The central scenario: 8 billion streams a day, 2.55 trillion streams (3.45 trillion plays with the skips) in the window, and 470 million eligible listeners (60% of monthly users):
+**What is Spotify's and what is a guess.** Spotify's: 788 million monthly users and the counter's 342 million opens by December 18 (both above). I found no published figure for *daily* users (Spotify reports monthly users, and 300 million-plus paying subscribers, which is a different count), so the model starts from the monthly users and one unknown:
 
-| Stage                                   | Core-hours    | Moved in a pass | Held      |
-| --------------------------------------- | ------------- | --------------- | --------- |
-| decode the plays from JSON              | 1,230         | -               | -         |
-| aggregate every play per user (v1)      | 168           | 51 TB           | 156 TB    |
-| daily rollups plus final merge (v2)     | 235           | 51 TB           | 40 TB     |
-| top-fan ranking                         | 58            | 6.3 TB          | 6.3 TB    |
-| top genres (sort-merge-bucket join)     | 172           | 6.3 TB          | -         |
-| distinct counts, HyperLogLog            | 15            | -               | kilobytes |
-| listener vectors (implicit ALS)         | 608           | -               | 0.12 TB   |
-| nearest twin, graph index               | 468           | -               | 0.16 TB   |
-| nearest twin, **exact search**          | **5,170,000** | -               | -         |
+> streams a day = monthly users x **streams per monthly user per day**, which is (share of monthly users listening on a given day) x (streams each of them plays)
 
-What it says. The figures in brackets are the 4 billion and 11 billion scenarios:
+| Scenario | Streams per monthly user a day | Streams a day | For example | Eligible |
+| -------- | ------------------------------ | ------------- | ----------- | -------- |
+| floor    | 5                              | 3.9 billion   | 25% of users at 20 streams | 342M (the opens so far, 43%) |
+| central  | 10                             | 7.9 billion   | 40% of users at 25 streams | 60% of monthly users |
+| heavy    | 14                             | 11.0 billion  | the newsroom's record day (over 11 billion), every day | 80% |
 
-- **The exact twin search cannot be done.** Comparing every adult with every other costs 5.2 million core-hours (2.7 to 9.3 million), 27 days on 16,000 cores, against 468 core-hours for a graph index: 11,000 times less. This is the strongest result here, and it is why Spotify needs an index or the artist-pair bucketing.
-- **Memory decides the design before CPU does.** The in-memory aggregator would have to hold 156 TB of events at once (78 to 214 TB), more than 2,000 machines of 64 GB with nothing else running. The daily rollups are 40 TB (20 to 55 TB) and can sit in a store like Bigtable, and after the cutoff only their merge is left. That is Spotify's 2019 design, and here is the reason for it.
-- **A counting pass moves 51 TB** (26 to 70 TB) if every counted play is partitioned by user once, and the top-fan and genre shuffles add 6 TB each. Spreading hot artists matters at this size, as the skew results show.
-- **An exact distinct count would hold 83 TB** (41 to 114 TB). The HyperLogLog sketches hold kilobytes and cost 15 core-hours.
-- **Reading the logs is the biggest cheap stage.** Decoding the JSON takes 1,230 core-hours, 7 times the whole aggregation, and would read 469 TB. A binary format would cost less per play. I measured the decoder so the other rates would not start from already-decoded data.
-- **The compute is cheap.** Leaving out the exact search, all stages together are about 3,000 core-hours (1,700 to 4,000), $0.25 per million eligible users at $0.04 a core-hour.
+The real export in this repository plays 14.5 streams per calendar day and 23.6 on the days it listens, about 50 minutes, so 10 is plausible and 14 is a ceiling. The other guesses are 10 million artists, 41 distinct artists per eligible listener (the generated data's average; the real export has 705 for a heavy listener), 84% of eligible users adult, and a 319-day window (January 1 to November 15). The log also holds the skipped plays: 26% more events than streams in the real export.
 
-That last number is a lower bound, and it should not be trusted as a cost. Every rate was measured on data already in memory on one machine. It leaves out reading and writing storage, serialisation, the network, replication, retries, stragglers and skew, which in a real pipeline usually cost far more than the arithmetic. Spotify also computes many more stories than these, and generates and checks the text of its reports. What the projection is good for is the ratios and the shapes: which stages are linear, which blow up, how much has to be held and moved, and why a design that works at 100 million plays on a laptop cannot simply be run bigger.
+The central scenario is 7.9 billion streams a day, 2.51 trillion streams (3.40 trillion plays with the skips) in the window, and 473 million eligible listeners:
+
+| Stage                                   | Core-hours      | Moved in a pass | Held      |
+| --------------------------------------- | --------------- | --------------- | --------- |
+| decode the plays from JSON              | 1,207           | -               | -         |
+| aggregate every play per user (v1)      | 165             | 50 TB           | 153 TB    |
+| daily rollups plus final merge (v2)     | 231             | 50 TB           | 39 TB     |
+| top-fan ranking                         | 57              | 6.2 TB          | 6.2 TB    |
+| top genres (sort-merge-bucket join)     | 170             | 6.2 TB          | -         |
+| distinct counts, HyperLogLog            | 15              | -               | kilobytes |
+| listener vectors (implicit ALS)         | 612             | -               | 0.12 TB   |
+| nearest twin, graph index               | 471             | -               | 0.16 TB   |
+| nearest twin, exact, matrix product     | **149,000**     | -               | -         |
+| nearest twin, exact, Go loop            | 5,231,000       | -               | -         |
+
+A pipeline runs **one** aggregation (v1 and v2 are alternatives) and one twin search. With rollups and the graph index the total is 2,762 core-hours (1,618 to 3,803 from the floor to the heavy scenario), and 2,696 with the in-memory aggregator.
+
+**Two corrections to an earlier version of this section.** It added the in-memory aggregation and the rollups together, which overstated the total by 6 to 9%. And it called exact search 11,000 times the graph index, using the Go loop, which runs at about 1 GFLOP/s. One thread of numpy's matrix product does the same search 35 times faster (`python -m twin_ann.blas_rate`, 3.4e-9 core-seconds per pair against 1.2e-7), so the fair figure is 317 times (149,000 against 471 core-hours). The conclusion stands, with a smaller number.
+
+What it says. The figures in brackets are the floor and heavy scenarios:
+
+- **Exact twin search is still out of reach, but at 317 times the index, not 11,000.** At matrix-product speed it costs 149,000 core-hours (78,000 to 265,000): 19 hours on 1,000 machines of 16 cores at 50% efficiency. A graph index costs 471. The Go loop would need 5.2 million (2.7 to 9.3 million), 27 days on the same cluster. This also assumes the matrix product spreads perfectly across machines, which moving 100 GB of vectors to every node would not allow.
+- **Memory decides the design before CPU does.** The in-memory aggregator would have to hold 153 TB of events at once (77 to 214 TB), more than 2,000 machines of 64 GB with nothing else running. The daily rollups are 39 TB (20 to 55 TB) and can sit in a store like Bigtable, and after the cutoff only their merge is left. That is Spotify's 2019 design, and here is the reason for it.
+- **A counting pass moves 50 TB** (25 to 70 TB) if every counted play is partitioned by user once, and the top-fan and genre shuffles add 6 TB each. Spreading hot artists matters at this size, as the skew results show.
+- **An exact distinct count would hold 84 TB** (42 to 117 TB). The HyperLogLog sketches hold kilobytes and cost 15 core-hours.
+- **Reading the logs is the biggest cheap stage.** Decoding the JSON takes 1,207 core-hours, 7 times the whole aggregation, and would read 464 TB. A binary format would cost less per play, but I did not measure one.
+
+### What it would cost on AWS
+
+Spotify moved to Google Cloud in 2016 to 2018, not AWS ([Google](https://cloud.google.com/blog/products/gcp/spotify-chooses-google-cloud-platform-to-power-data-infrastructure/)), so this is a price for the same work on AWS, as a stand-in for a cloud bill and not Spotify's.
+
+The bill is the stage's core-hours, divided by how much of each billed core-hour does useful work, times the price per vCPU-hour, plus the bytes shuffled between availability zones. Three stacks run from the worst design here to the best:
+
+| Stack   | Price per vCPU-hour                        | Useful work | Aggregation   | Fans skew | Shuffle across zones |
+| ------- | ------------------------------------------ | ----------- | ------------- | --------- | -------------------- |
+| worst   | x86 on-demand $0.0446, memory-optimised $0.0536 | 17.5%  | all in RAM    | 148       | 2/3                  |
+| typical | Graviton on-demand $0.0363                 | 50%         | daily rollups | 1.8       | 2/3                  |
+| best    | Graviton spot $0.0123                      | 80%         | daily rollups | 1.8       | none                 |
+
+Where each setting comes from. Useful work is measured speedup divided by workers: the shared map reached 1.4x on 8 workers (0.175) and the user-partitioned design 4.0x (0.5), both on this laptop, whose memory bandwidth is shared, so it is a pessimistic proxy for a cluster. The best stack's 80% is an assumption. Skew is the busiest worker's load over the average at 8,192 partitions, measured above: 148 keeping artists whole, 1.8 splitting only the hot ones. A cluster that cannot release machines as they finish is billed for the slowest worker, so skew is an upper bound. Prices are list prices in us-east-1 from third-party trackers in December 2026 (the hourly price of c7i.large, c7g.large and r7g.large divided by two vCPUs; spot is the cheapest zone in a snapshot and changes by the minute), not AWS's own pages. Cross-zone transfer is $0.01 a GB each way; I did not re-check that rate.
+
+Central scenario, dollars:
+
+| Stack   | Everything but the twin | + graph index | + exact, matrix product | + exact, Go loop |
+| ------- | ----------------------- | ------------- | ----------------------- | ---------------- |
+| worst   | $3,553                  | $3,673        | $41,500                 | $1,337,000       |
+| typical | $1,004                  | $1,038        | $11,800                 | $380,000         |
+| best    | $36                     | $43           | $2,317                  | $80,100          |
+
+From the floor scenario to the heavy one the best stack with the graph index is $25 to $59, and the worst stack with it $1,897 to $5,125.
+
+- **The compute is cheap; the design choices decide the rest.** Best to worst is about 100 times for the same work. In the worst stack the top-fan stage costs $2,157, because whole-artist partitioning leaves one worker with 148 times the average (61% of the bill). Its cross-zone shuffle costs $835 (24%). Everything else, decoding, aggregating, ALS and the rest, comes to $561. In the typical stack the $835 shuffle is 83% of the $1,004: keeping the shuffle in one zone is worth more than any CPU saving.
+- **In-memory against rollups barely changes the dollars** (the aggregation is $51 against $17 in the worst and typical stacks' prices), because a stage's cost is its core-hours whichever machines hold the data. What the 153 TB costs is feasibility: about 18,000 memory-optimised vCPUs up at once, after a deadline, and no room to retry. Rollups spread the work over the year in small clusters.
+- **Exact twin search is the only line that moves the total** even at matrix speed: $2,317 to $41,500 against $43 to $3,673 with the index. With the scalar Go loop it would be $80,100 to $1.3 million.
+- **Left out, and it matters.** This prices compute and cross-zone shuffle only. It leaves out storing the logs (about 464 TB of JSON is roughly $10,000 a month at S3 Standard list prices, which I did not re-check, and is kept whether or not Wrapped runs), the stores for rollups and reports, serving, replication, retries, stragglers, and the text of the stories. Every rate was measured on data already in memory on one machine. Read the dollars as the relative cost of design choices, not as a forecast of Spotify's bill.
 
 ## Audio Twin, method A
 
