@@ -45,3 +45,10 @@ def test_blocks_give_the_same_answer_as_one_pass(tmp_path):
     several = exact_twins(emb, queries, block=7)
     assert one[0].tolist() == several[0].tolist()
     assert np.allclose(one[1], several[1])
+
+
+def test_blas_rate_is_positive_and_small():
+    from twin_ann.blas_rate import seconds_per_pair
+
+    rate = seconds_per_pair(500)
+    assert 0 < rate < 1e-6
