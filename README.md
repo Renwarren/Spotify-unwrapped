@@ -159,6 +159,41 @@ What it says. The figures in brackets are the 4 billion and 11 billion scenarios
 
 That last number is a lower bound, and it should not be trusted as a cost. Every rate was measured on data already in memory on one machine. It leaves out reading and writing storage, serialisation, the network, replication, retries, stragglers and skew, which in a real pipeline usually cost far more than the arithmetic. Spotify also computes many more stories than these, and generates and checks the text of its reports. What the projection is good for is the ratios and the shapes: which stages are linear, which blow up, how much has to be held and moved, and why a design that works at 100 million plays on a laptop cannot simply be run bigger.
 
+## Serving and launch day
+
+What a user sees on launch day: one row per user, read by one request, with the opened counter on the side. `internal/store`, `internal/publish`, `internal/serve`, and ScyllaDB in Docker.
+
+```
+docker compose -f docker/compose.yml up -d scylla
+go run ./cmd/publish -users 100000 -plays 10000000
+go run ./cmd/serve
+curl localhost:8080/wrapped/12      # a user ID from data/loadtest/ids.json
+curl localhost:8080/opened
+SCYLLA_HOST=127.0.0.1 go test ./internal/store
+loadtest/run.sh 3000 && python loadtest/summarize.py
+```
+
+**Write the story before the marker.** A report is five stories (summary, top artists, top songs, top genres, twin) as JSON. A user is one partition: the stories sit under it by version and name, and a marker row says which version is live and how many stories it has. Publishing writes all the stories first, as one atomic batch, and the marker last, in one function (`store.Write`) so the rule lives in a single place. A reader reads the marker, then the stories it names, so it can never be pointed at a story that is not there yet, even while the next version is being written, and the old version stays readable until the marker moves. In Bigtable terms the user is the row key and `version:story` the column qualifier. Tests check that a failed story write never publishes a marker, that four readers hammering a user while eight versions are written never see a missing or mixed report, and that a marker promising more stories than exist is reported as an error, not half a report.
+
+**Publishing.** 27,453 reports of 1.6 KB each (stories, fan standings, genres and twins computed with the pipeline built above) take 7 s to build and 3.3 s to write, 8,300 users a second with 32 writers.
+
+**The counter.** Every report served adds one to a sharded counter. `/opened` returns a snapshot of it refreshed once a second, with a one-second `Cache-Control`, so screens never touch the shards.
+
+**The launch load.** k6 ramps to a peak in 8 seconds, holds it for 30, then drops to a fifth for 12, with every request a different random user and one in ten loading the counter. The service, ScyllaDB (2 cores, 2 GB), and k6 all share this laptop's 12 threads, with the connection pool fixed at 8 before the load starts, as capacity is set up ahead of time and not scaled during. The limit on this setup is about 3,000 to 4,500 requests a second: at a 4,000 target the service delivered 3,200 a second with a p99 of 164 ms, and at 8,000 it delivered 4,500 with a p99 of 824 ms.
+
+The same load at a 3,000 target, three ways, in two complete repetitions (first run, then second). Cold restarts ScyllaDB and drops the page cache of Docker's VM, so the first reads come from disk. Warm is the same server straight after. Pre-warmed is a restart followed by reading every report once. Latencies are for `/wrapped`; dropped is the requests k6 could not send in time because the service was saturated.
+
+| Start      | Median          | p95             | p99             | Dropped      |
+| ---------- | --------------- | --------------- | --------------- | ------------ |
+| cold       | 41.6 / 28.0 ms  | 219 / 118 ms    | 353 / 167 ms    | 2,930 / 889  |
+| warm       | 19.2 / 18.2 ms  | 45 / 79 ms      | 84 / 147 ms     | 90 / 622     |
+| pre-warmed | 27.6 / 25.9 ms  | 71 / 67 ms      | 99 / 98 ms      | 99 / 127     |
+
+- **A cold start costs about 1.5 times the median latency** and noticeably more at the tail (p99 167 to 353 ms against 84 to 147 ms), and the service falls behind the load: 889 to 2,930 requests dropped against 90 to 622 when warm.
+- **Reading everything once before the launch removes most of it** and gives the steadiest tail: p99 was 99 and 98 ms in both runs, with 99 and 127 requests dropped. Spotify does the same thing by pre-scaling for the launch.
+- **The runs are noisy.** The warm p99 was 84 ms once and 147 ms the other time, because the load generator, service and database compete for one CPU, so the gaps between cold and warm are real but their size is not precise. Two repetitions are not a benchmark.
+- **This is a small dataset.** 27,000 reports are 45 MB and fit in any cache. At Spotify's 1.4 billion reports, about 2 TB at this size, no cache holds them all, so "warm" means the popular subset and the cold-start problem is for the whole fleet at once, which is why the reports were generated ahead of time and the data stores were scaled before the launch.
+
 ## Audio Twin, method A
 
 Spotify's [newsroom post](https://newsroom.spotify.com/2026-12-02/wrapped-audio-twin/) and [interview](https://spotifyselects.substack.com/p/how-spotify-wrapped-helped-listeners) say only this: look at "an artist that's core to your usual sound and one that's most distinct from your regular rotation", and match you with a listener in another country who shares that combination, 18 and over only. Neither says how either artist is chosen, what happens when nobody shares your pair, or whether matches are mutual. So `internal/twin` makes those choices explicit and compares them:
